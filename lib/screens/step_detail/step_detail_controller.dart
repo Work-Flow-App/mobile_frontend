@@ -36,9 +36,16 @@ class StepDetailController extends StateNotifier<StepDetailState> {
   Future<void> refreshStepData() async {
     state = state.copyWith(isLoading: true);
     try {
-      await refreshTimeline();
-      await refreshWorkLogs();
-      ref.refresh(assignedStepsFutureProvider);
+      final stepId = state.jobData.step.id;
+      // Re-fetch the assigned wrapper instead of keeping a stale JobData.
+      // This preserves fresh SLA fields, start times, assets and jobRef.
+      final assigned = await ref.refresh(assignedStepsFutureProvider.future);
+      final current = assigned.where((job) => job.step.id == stepId);
+      if (current.isEmpty) {
+        throw StateError('This step is no longer assigned to you.');
+      }
+      state = state.copyWith(jobData: current.first);
+      await Future.wait([refreshTimeline(), refreshWorkLogs()]);
     } finally {
       state = state.copyWith(isLoading: false);
     }
@@ -69,133 +76,37 @@ class StepDetailController extends StateNotifier<StepDetailState> {
     }
   }
 
-  Future<void> startStep() async {
+  Future<void> _applyAndReload(Future<void> Function(int stepId) action) async {
+    if (state.isLoading) return;
     state = state.copyWith(isLoading: true);
     try {
-      await ref.read(jobServiceProvider).startStep(state.jobData.step.id);
-
-      final updatedStep = JobStep(
-        id: state.jobData.step.id,
-        name: state.jobData.step.name,
-        description: state.jobData.step.description,
-        orderIndex: state.jobData.step.orderIndex,
-        status: StepStatus.STARTED,
-        assignedWorkerIds: state.jobData.step.assignedWorkerIds,
-      );
-
-      // Recreate the wrapper
-      final updatedJobData = JobData(
-        step: updatedStep,
-        jobId: state.jobData.jobId,
-        customer: state.jobData.customer,
-        assignedAssets: state.jobData.assignedAssets,
-        jobAddress: state.jobData.jobAddress,
-      );
-
-      state = state.copyWith(isLoading: false, jobData: updatedJobData);
-      refreshTimeline();
-      ref.refresh(assignedStepsFutureProvider);
-    } catch (e) {
+      // After updating, fetch the real server status; never build a partial
+      // JobStep that accidentally drops startedAt, SLA or assignment fields.
+      await action(state.jobData.step.id);
+      final assigned = await ref.refresh(assignedStepsFutureProvider.future);
+      final stepId = state.jobData.step.id;
+      final fresh = assigned.where((job) => job.step.id == stepId);
+      if (fresh.isEmpty) {
+        throw StateError('This step is no longer assigned to you.');
+      }
+      state = state.copyWith(jobData: fresh.first);
+      await refreshTimeline();
+    } finally {
       state = state.copyWith(isLoading: false);
-      rethrow;
     }
   }
 
-  Future<void> completeStep() async {
-    state = state.copyWith(isLoading: true);
-    try {
-      await ref.read(jobServiceProvider).completeStep(state.jobData.step.id);
+  Future<void> startStep() =>
+      _applyAndReload(ref.read(jobServiceProvider).startStep);
 
-      final updatedStep = JobStep(
-        id: state.jobData.step.id,
-        name: state.jobData.step.name,
-        description: state.jobData.step.description,
-        orderIndex: state.jobData.step.orderIndex,
-        status: StepStatus.COMPLETED,
-        assignedWorkerIds: state.jobData.step.assignedWorkerIds,
-      );
+  Future<void> completeStep() =>
+      _applyAndReload(ref.read(jobServiceProvider).completeStep);
 
-      final updatedJobData = JobData(
-        step: updatedStep,
-        jobId: state.jobData.jobId,
-        customer: state.jobData.customer,
-        assignedAssets: state.jobData.assignedAssets,
-        jobAddress: state.jobData.jobAddress,
-      );
+  Future<void> markOngoing() =>
+      _applyAndReload(ref.read(jobServiceProvider).markStepOngoing);
 
-      state = state.copyWith(isLoading: false, jobData: updatedJobData);
-      refreshTimeline();
-      ref.refresh(assignedStepsFutureProvider);
-    } catch (e) {
-      state = state.copyWith(isLoading: false);
-      rethrow;
-    }
-  }
-
-  Future<void> markOngoing() async {
-    state = state.copyWith(isLoading: true);
-    try {
-      await ref.read(jobServiceProvider).markStepOngoing(state.jobData.step.id);
-
-      final updatedStep = JobStep(
-        id: state.jobData.step.id,
-        name: state.jobData.step.name,
-        description: state.jobData.step.description,
-        orderIndex: state.jobData.step.orderIndex,
-        // Update this to match your enum for ONGOING
-        status: StepStatus.ONGOING,
-        assignedWorkerIds: state.jobData.step.assignedWorkerIds,
-      );
-
-      final updatedJobData = JobData(
-        step: updatedStep,
-        jobId: state.jobData.jobId,
-        customer: state.jobData.customer,
-        assignedAssets: state.jobData.assignedAssets,
-        jobAddress: state.jobData.jobAddress,
-      );
-
-      state = state.copyWith(isLoading: false, jobData: updatedJobData);
-      refreshTimeline();
-      ref.refresh(assignedStepsFutureProvider);
-    } catch (e) {
-      state = state.copyWith(isLoading: false);
-      rethrow;
-    }
-  }
-
-  Future<void> completeOngoing() async {
-    state = state.copyWith(isLoading: true);
-    try {
-      await ref
-          .read(jobServiceProvider)
-          .completeOngoingStep(state.jobData.step.id);
-
-      final updatedStep = JobStep(
-        id: state.jobData.step.id,
-        name: state.jobData.step.name,
-        description: state.jobData.step.description,
-        orderIndex: state.jobData.step.orderIndex,
-        status: StepStatus.COMPLETED,
-        assignedWorkerIds: state.jobData.step.assignedWorkerIds,
-      );
-
-      final updatedJobData = JobData(
-        step: updatedStep,
-        jobId: state.jobData.jobId,
-        customer: state.jobData.customer,
-        assignedAssets: state.jobData.assignedAssets,
-        jobAddress: state.jobData.jobAddress,
-      );
-
-      state = state.copyWith(isLoading: false, jobData: updatedJobData);
-      refreshTimeline();
-      ref.refresh(assignedStepsFutureProvider);
-    } catch (e) {
-      state = state.copyWith(isLoading: false);
-      rethrow;
-    }
-  }
+  Future<void> completeOngoing() =>
+      _applyAndReload(ref.read(jobServiceProvider).completeOngoingStep);
 
   Future<void> addComment(String text, StepDiscussionType type) async {
     if (text.trim().isEmpty) return;

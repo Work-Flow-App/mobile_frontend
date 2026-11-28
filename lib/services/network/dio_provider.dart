@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:jwt_decoder/jwt_decoder.dart'; // Import this to decode the new token
 import 'package:mobile_frontend/services/storage/storage_service.dart';
@@ -21,16 +22,19 @@ final dioProvider = Provider<Dio>((ref) {
   final storage = ref.read(storageServiceProvider);
 
   // 1. ADD LOGGING INTERCEPTOR (Before the auth interceptor)
-  dio.interceptors.add(
-    LogInterceptor(
-      request: true,
-      requestHeader: true,
-      requestBody: true,
-      responseHeader: true,
-      responseBody: true,
-      error: true,
-    ),
-  );
+  if (kDebugMode) {
+    // Never dump JWT headers, FCM push tokens, or private notification bodies.
+    dio.interceptors.add(
+      LogInterceptor(
+        request: true,
+        requestHeader: false,
+        requestBody: false,
+        responseHeader: false,
+        responseBody: false,
+        error: true,
+      ),
+    );
+  }
 
   dio.interceptors.add(
     InterceptorsWrapper(
@@ -53,7 +57,7 @@ final dioProvider = Provider<Dio>((ref) {
           // Check if we already tried to refresh
           if (error.requestOptions.extra['retry'] == true) {
             // Refresh failed or we already retried, force logout
-            ref.read(authNotifierProvider.notifier).logout();
+            ref.read(authNotifierProvider.notifier).logout(unregisterDevice: false);
             return handler.reject(error);
           }
 
@@ -102,7 +106,7 @@ final dioProvider = Provider<Dio>((ref) {
               return handler.resolve(clonedRequest);
             } catch (e) {
               // Refresh failed completely (e.g., refresh token expired)
-              ref.read(authNotifierProvider.notifier).logout();
+              ref.read(authNotifierProvider.notifier).logout(unregisterDevice: false);
               return handler.reject(error);
             }
           }

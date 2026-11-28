@@ -5,39 +5,39 @@ on:
     branches:
       - develop
   workflow_dispatch:
+    inputs:
+      upload_to_testflight:
+        description: 'Upload development build to TestFlight'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 jobs:
-  # Job 1: Run tests and code analysis
   test:
     name: Run Tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
-
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
-          distribution: 'zulu'
+          distribution: zulu
           java-version: '21'
-
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.50.1'
-          channel: 'stable'
+          channel: stable
           cache: true
-
       - name: Install Dependencies
         run: flutter pub get
+      - name: Analyze Flutter Code
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
-      - name: Run Dummy Test
-        run: |
-          echo "Running a dummy test for 1 second..."
-          sleep 1
-          echo "Test passed!"
-
-  # Job 2: Build the Android APK
   build_apk:
     name: Build Dev APK
     needs: test
@@ -48,22 +48,25 @@ jobs:
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
-          distribution: 'zulu'
+          distribution: zulu
           java-version: '21'
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.50.1'
-          channel: 'stable'
+          channel: stable
           cache: true
       - name: Install Dependencies
         run: flutter pub get
       - name: Create .env.dev file
+        env:
+          DEV_BASE_URL: ${{ secrets.DEV_BASE_URL }}
+          DEV_SOME_API_KEY: ${{ secrets.DEV_SOME_API_KEY }}
+          DEV_GOOGLE_MAPS_API_KEY: ${{ secrets.DEV_GOOGLE_MAPS_API_KEY }}
         run: |
           mkdir -p env
-          echo 'BASE_URL=${{ secrets.DEV_BASE_URL }}' >> env/.env.dev
-          echo 'SOME_API_KEY=${{ secrets.DEV_SOME_API_KEY }}' >> env/.env.dev
-          echo 'GOOGLE_MAPS_API_KEY=${{ secrets.DEV_GOOGLE_MAPS_API_KEY }}' >> env/.env.dev
+          printf 'BASE_URL=%s\nSOME_API_KEY=%s\nGOOGLE_MAPS_API_KEY=%s\n' \
+            "$DEV_BASE_URL" "$DEV_SOME_API_KEY" "$DEV_GOOGLE_MAPS_API_KEY" > env/.env.dev
       - name: Build APK
         run: flutter build apk --release --dart-define-from-file=env/.env.dev
       - name: Upload APK Artifact
@@ -71,60 +74,223 @@ jobs:
         with:
           name: development-apk
           path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
 
-  # Job 3: Build the iOS App (Unsigned for Dev)
   build_ios:
-    name: Build Dev iOS
+    name: Build Dev iOS (Signed for TestFlight)
     needs: test
-    runs-on: macos-latest
+    runs-on: macos-26
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
+
+      - name: Check Xcode version
+        shell: bash
+        run: |
+          xcodebuild -version
+          python3 - <<'PY'
+          import subprocess
+          major = int(subprocess.check_output(['xcodebuild', '-version'], text=True).splitlines()[0].split()[1].split('.')[0])
+          if major < 26:
+              raise SystemExit('Xcode 26+ is required for App Store Connect uploads.')
+          PY
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.50.1'
-          channel: 'stable'
+          channel: stable
           cache: true
-
-      # - name: Install CocoaPods
-        # run: sudo gem install cocoapods
 
       - name: Install Dependencies
         run: flutter pub get
 
-      # - name: Install Pods
-        # run: |
-          # cd ios
-          # pod install
-          # cd ..
       - name: Create .env.dev file
+        env:
+          DEV_BASE_URL: ${{ secrets.DEV_BASE_URL }}
+          DEV_SOME_API_KEY: ${{ secrets.DEV_SOME_API_KEY }}
+          DEV_GOOGLE_MAPS_API_KEY: ${{ secrets.DEV_GOOGLE_MAPS_API_KEY }}
         run: |
           mkdir -p env
-          echo 'BASE_URL=${{ secrets.DEV_BASE_URL }}' >> env/.env.dev
-          echo 'SOME_API_KEY=${{ secrets.DEV_SOME_API_KEY }}' >> env/.env.dev
-          echo 'GOOGLE_MAPS_API_KEY=${{ secrets.DEV_GOOGLE_MAPS_API_KEY }}' >> env/.env.dev
+          printf 'BASE_URL=%s\nSOME_API_KEY=%s\nGOOGLE_MAPS_API_KEY=%s\n' \
+            "$DEV_BASE_URL" "$DEV_SOME_API_KEY" "$DEV_GOOGLE_MAPS_API_KEY" > env/.env.dev
 
-      - name: Inject API Key to iOS xcconfig
+      - name: Inject Google Maps API key into iOS build configuration
+        env:
+          GOOGLE_MAPS_API_KEY: ${{ secrets.DEV_GOOGLE_MAPS_API_KEY }}
+        shell: bash
         run: |
-          echo "GOOGLE_MAPS_API_KEY=${{ secrets.DEV_GOOGLE_MAPS_API_KEY }}" >> ios/Flutter/Release.xcconfig
-          echo "GOOGLE_MAPS_API_KEY=${{ secrets.DEV_GOOGLE_MAPS_API_KEY }}" >> ios/Flutter/Debug.xcconfig
-          
-      - name: Build iOS App (No Codesign)
-        # This compiles the ARM64 binary required for real devices
-        run: flutter build ios --release --no-codesign --dart-define-from-file=env/.env.dev
+          printf '\nGOOGLE_MAPS_API_KEY=%s\n' "$GOOGLE_MAPS_API_KEY" >> ios/Flutter/Release.xcconfig
+          printf '\nGOOGLE_MAPS_API_KEY=%s\n' "$GOOGLE_MAPS_API_KEY" >> ios/Flutter/Debug.xcconfig
 
-      - name: Package Unsigned IPA for BrowserStack
-        # BrowserStack accepts an unsigned .app as long as it is packaged in a Payload folder and zipped as an .ipa
+      - name: Install Apple certificate and push-enabled provisioning profile
+        shell: bash
+        env:
+          BUILD_CERTIFICATE_BASE64: ${{ secrets.IOS_BUILD_CERTIFICATE_BASE64 }}
+          P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
+          BUILD_PROVISION_PROFILE_BASE64: ${{ secrets.IOS_BUILD_PROVISION_PROFILE_BASE64 }}
+          KEYCHAIN_PASSWORD: ${{ secrets.IOS_KEYCHAIN_PASSWORD }}
+          IOS_PROVISIONING_PROFILE_NAME: ${{ secrets.IOS_PROVISIONING_PROFILE_NAME }}
         run: |
-          cd build/ios/iphoneos
-          mkdir Payload
-          mv Runner.app Payload/
-          zip -qr dev-app.ipa Payload
+          set -euo pipefail
+          : "${BUILD_CERTIFICATE_BASE64:?Missing iOS certificate secret}"
+          : "${BUILD_PROVISION_PROFILE_BASE64:?Missing provisioning profile secret}"
+          : "${IOS_PROVISIONING_PROFILE_NAME:?Missing provisioning profile name}"
+          CERT="$RUNNER_TEMP/distribution.p12"
+          PROFILE="$RUNNER_TEMP/push-profile.mobileprovision"
+          KEYCHAIN="$RUNNER_TEMP/ci-signing.keychain-db"
+
+          printf '%s' "$BUILD_CERTIFICATE_BASE64" | base64 -D > "$CERT"
+          printf '%s' "$BUILD_PROVISION_PROFILE_BASE64" | base64 -D > "$PROFILE"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$CERT" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN"
+          security default-keychain -d user -s "$KEYCHAIN"
+          security find-identity -v -p codesigning "$KEYCHAIN"
+
+          security cms -D -i "$PROFILE" > "$RUNNER_TEMP/profile.plist"
+          APS=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:aps-environment' "$RUNNER_TEMP/profile.plist")
+          APP_ID=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$RUNNER_TEMP/profile.plist")
+          PROFILE_NAME=$(/usr/libexec/PlistBuddy -c 'Print :Name' "$RUNNER_TEMP/profile.plist")
+          UUID=$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$RUNNER_TEMP/profile.plist")
+
+          [[ "$APS" == production ]] || { echo 'ERROR: Profile lacks production APNs entitlement.'; exit 1; }
+          [[ "$APP_ID" == *.com.workfloow.app ]] || { echo 'ERROR: Profile bundle ID does not match com.workfloow.app.'; exit 1; }
+          [[ "$PROFILE_NAME" == "$IOS_PROVISIONING_PROFILE_NAME" ]] || { echo 'ERROR: Profile name does not match IOS_PROVISIONING_PROFILE_NAME.'; exit 1; }
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          cp "$PROFILE" "$HOME/Library/MobileDevice/Provisioning Profiles/$UUID.mobileprovision"
+          echo 'Apple signing certificate and production-APNs profile installed.'
+
+      - name: Configure Firebase, push capability, and iOS code signing
+        shell: bash
+        env:
+          IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+          IOS_PROVISIONING_PROFILE_NAME: ${{ secrets.IOS_PROVISIONING_PROFILE_NAME }}
+        run: |
+          set -euo pipefail
+          test -f ios/Runner/GoogleService-Info.plist || { echo 'ERROR: ios/Runner/GoogleService-Info.plist is missing.'; exit 1; }
+
+          python3 - <<'PY'
+          import plistlib
+          from pathlib import Path
+
+          info_path = Path('ios/Runner/Info.plist')
+          with info_path.open('rb') as f:
+              info = plistlib.load(f)
+          modes = list(info.get('UIBackgroundModes', []))
+          for mode in ('remote-notification', 'fetch'):
+              if mode not in modes:
+                  modes.append(mode)
+          info['UIBackgroundModes'] = modes
+          with info_path.open('wb') as f:
+              plistlib.dump(info, f)
+
+          entitlements = Path('ios/Runner/Runner.entitlements')
+          with entitlements.open('wb') as f:
+              plistlib.dump({'aps-environment': 'production'}, f)
+          PY
+
+          if ! ruby -e "require 'xcodeproj'" >/dev/null 2>&1; then
+            gem install --user-install xcodeproj --no-document
+          fi
+          ruby <<'RUBY'
+          require 'xcodeproj'
+          project = Xcodeproj::Project.open('ios/Runner.xcodeproj')
+          runner = project.targets.find { |target| target.name == 'Runner' }
+          abort 'Runner target not found' unless runner
+
+          group = project.main_group.find_subpath('Runner', false)
+          abort 'Runner group not found' unless group
+          plist_ref = group.files.find { |file| file.path == 'GoogleService-Info.plist' }
+          plist_ref ||= group.new_file('GoogleService-Info.plist')
+          unless runner.resources_build_phase.files_references.include?(plist_ref)
+            runner.resources_build_phase.add_file_reference(plist_ref)
+          end
+
+          runner.build_configurations.each do |config|
+            next unless %w[Release Profile].include?(config.name)
+            config.build_settings['CODE_SIGN_STYLE'] = 'Manual'
+            config.build_settings['CODE_SIGN_IDENTITY'] = 'Apple Distribution'
+            config.build_settings['DEVELOPMENT_TEAM'] = ENV.fetch('IOS_TEAM_ID')
+            config.build_settings['PROVISIONING_PROFILE_SPECIFIER'] = ENV.fetch('IOS_PROVISIONING_PROFILE_NAME')
+            config.build_settings['CODE_SIGN_ENTITLEMENTS'] = 'Runner/Runner.entitlements'
+          end
+          project.save
+          RUBY
+          echo 'TestFlight-signed development API build configured with production APNs entitlement.'
+
+      - name: Create ExportOptions.plist
+        env:
+          IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+          IOS_PROVISIONING_PROFILE_NAME: ${{ secrets.IOS_PROVISIONING_PROFILE_NAME }}
+        run: |
+          python3 - <<'PY'
+          import os, plistlib
+          options = {
+              'method': 'app-store-connect',
+              'teamID': os.environ['IOS_TEAM_ID'],
+              'signingStyle': 'manual',
+              'provisioningProfiles': {'com.workfloow.app': os.environ['IOS_PROVISIONING_PROFILE_NAME']},
+          }
+          with open('ios/ExportOptions.plist', 'wb') as f:
+              plistlib.dump(options, f)
+          PY
+
+      - name: Set Development App Display Name
+        run: |
+          /usr/libexec/PlistBuddy \
+            -c "Set :CFBundleDisplayName Workfloow DEV" \
+            ios/Runner/Info.plist
+
+          echo "Development app name configured."
+
+      - name: Build signed development iOS IPA
+        run: flutter build ipa --release --build-number="$GITHUB_RUN_ID" --export-options-plist=ios/ExportOptions.plist --dart-define-from-file=env/.env.dev
+
+      
+      - name: Verify signed iOS push configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="$(find build/ios/archive -type d -path '*/Products/Applications/*.app' -print -quit)"
+          [[ -n "$APP" ]] || { echo 'ERROR: iOS archive app not found.'; exit 1; }
+          DISPLAY_NAME=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$APP/Info.plist")
+          [[ "$DISPLAY_NAME" == 'Workfloow DEV' ]] || { echo "ERROR: Expected Workfloow DEV, got $DISPLAY_NAME"; exit 1; }
+          codesign --verify --strict "$APP"
+          codesign -d --entitlements :- "$APP" > "$RUNNER_TEMP/signed-entitlements.plist" 2> "$RUNNER_TEMP/codesign.log"
+          APS=$(/usr/libexec/PlistBuddy -c 'Print :aps-environment' "$RUNNER_TEMP/signed-entitlements.plist")
+          [[ "$APS" == production ]] || { echo 'ERROR: Signed app lacks production APNs entitlement.'; exit 1; }
+
+          test -f "$APP/GoogleService-Info.plist" || { echo 'ERROR: Firebase plist not bundled in signed app.'; exit 1; }
+          APP_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
+          FIREBASE_ID=$(/usr/libexec/PlistBuddy -c 'Print :BUNDLE_ID' "$APP/GoogleService-Info.plist")
+          [[ "$APP_ID" == com.workfloow.app && "$APP_ID" == "$FIREBASE_ID" ]] || { echo 'ERROR: Firebase/iOS bundle IDs do not match.'; exit 1; }
+          test -f "$APP/embedded.mobileprovision" || { echo 'ERROR: Embedded provisioning profile missing.'; exit 1; }
+          IPA=(build/ios/ipa/*.ipa)
+          [[ -f "${IPA[0]}" ]] || { echo 'ERROR: Exported IPA missing.'; exit 1; }
+          echo 'PASS: Signed dev IPA exists, production APNs entitlement present, matching Firebase configuration bundled.'
+          echo 'NOTE: This verifies signing/configuration, not actual push delivery.'
 
       - name: Upload iOS Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: development-ios
-          path: build/ios/iphoneos/dev-app.ipa
+          name: development-ios-signed
+          path: build/ios/ipa/*.ipa
+          if-no-files-found: error
+
+      - name: Upload development build to TestFlight (manual opt-in)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.upload_to_testflight }}
+        shell: bash
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID_EMAIL }}
+          APP_PWD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${APPLE_ID:?Missing APPLE_ID_EMAIL secret}"
+          : "${APP_PWD:?Missing APPLE_APP_SPECIFIC_PASSWORD secret}"
+          IPA=(build/ios/ipa/*.ipa)
+          [[ -f "${IPA[0]}" ]] || { echo 'ERROR: IPA not found'; exit 1; }
+          xcrun altool --upload-app -f "${IPA[0]}" -t ios -u "$APPLE_ID" -p "$APP_PWD"

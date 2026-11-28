@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "456617462179",
+    "project_id": "workfloow-e0d8e",
+    "storage_bucket": "workfloow-e0d8e.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:456617462179:android:0ee0dfcfc7bb84a4963216",
+        "android_client_info": {
+          "package_name": "com.workfloow.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyALj13QxiKT0KqSf__9cvBof_LgM2YQL9k"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

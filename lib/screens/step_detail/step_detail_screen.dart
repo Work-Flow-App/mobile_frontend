@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
 import 'package:mobile_frontend/models/job/job_model.dart';
 import 'package:mobile_frontend/models/notification/step_notification_args.dart';
 import 'package:mobile_frontend/models/job/timeline_model.dart';
@@ -42,12 +43,18 @@ class _StepDetailScreenState extends ConsumerState<StepDetailScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || widget.initialSection == StepNotificationSection.overview) return;
+      if (!mounted ||
+          widget.initialSection == StepNotificationSection.overview) {
+        return;
+      }
       // On tablets activity is already visible in the split view.
       final tablet = MediaQuery.sizeOf(context).width > 800;
-      if (widget.initialSection == StepNotificationSection.activity && !tablet) {
+      if (widget.initialSection == StepNotificationSection.activity &&
+          !tablet) {
         _showCommentsBottomSheet(
-          context, widget.jobData.step, true,
+          context,
+          widget.jobData.step,
+          true,
           focusCommentId: widget.notificationCommentId,
           focusAttachmentId: widget.notificationAttachmentId,
         );
@@ -550,6 +557,33 @@ class _StepDetailScreenState extends ConsumerState<StepDetailScreen> {
 }
 
 // =========================================================================
+// HELPER MODELS: Date-Grouped Timeline Entries
+// =========================================================================
+abstract class _TimelineListEntry {}
+
+class _FocusedTimelineEntry extends _TimelineListEntry {
+  final TimelineEvent event;
+  _FocusedTimelineEntry(this.event);
+}
+
+class _DateHeaderEntry extends _TimelineListEntry {
+  final DateTime date;
+  final int count;
+  final bool isFirstSection;
+  _DateHeaderEntry({
+    required this.date,
+    required this.count,
+    required this.isFirstSection,
+  });
+}
+
+class _EventTimelineEntry extends _TimelineListEntry {
+  final TimelineEvent event;
+  final bool isLastInGroup;
+  _EventTimelineEntry({required this.event, required this.isLastInGroup});
+}
+
+// =========================================================================
 // WIDGET: The Bottom Sheet Content
 // =========================================================================
 class TimelineBottomSheet extends ConsumerStatefulWidget {
@@ -589,11 +623,179 @@ class _TimelineBottomSheetState extends ConsumerState<TimelineBottomSheet> {
     super.dispose();
   }
 
+  /// Builds a flat, lazy-scrollable list of date headers + grouped events
+  /// while keeping a notification-referenced event pinned at the top once.
+  List<_TimelineListEntry> _buildGroupedEntries(List<TimelineEvent> events) {
+    final List<_TimelineListEntry> entries = [];
+    TimelineEvent? focusedEvent;
+    final List<TimelineEvent> remaining = [];
+
+    for (final event in events) {
+      final isFocused =
+          focusedEvent == null &&
+          ((widget.focusCommentId != null &&
+                  event.itemType == TimelineItemType.COMMENT &&
+                  event.id == widget.focusCommentId) ||
+              (widget.focusAttachmentId != null &&
+                  event.itemType == TimelineItemType.ATTACHMENT &&
+                  event.id == widget.focusAttachmentId));
+      if (isFocused) {
+        focusedEvent = event;
+      } else {
+        remaining.add(event);
+      }
+    }
+
+    if (focusedEvent != null) {
+      entries.add(_FocusedTimelineEntry(focusedEvent));
+    }
+
+    // Group remaining events by local calendar date, preserving server order
+    final Map<DateTime, List<TimelineEvent>> groupedByDay = {};
+    for (final event in remaining) {
+      final local = event.createdAt.toLocal();
+      final dayKey = DateTime(local.year, local.month, local.day);
+      groupedByDay.putIfAbsent(dayKey, () => []).add(event);
+    }
+
+    int sectionIndex = 0;
+    for (final entry in groupedByDay.entries) {
+      entries.add(
+        _DateHeaderEntry(
+          date: entry.key,
+          count: entry.value.length,
+          isFirstSection: sectionIndex == 0 && focusedEvent == null,
+        ),
+      );
+
+      for (int i = 0; i < entry.value.length; i++) {
+        entries.add(
+          _EventTimelineEntry(
+            event: entry.value[i],
+            isLastInGroup: i == entry.value.length - 1,
+          ),
+        );
+      }
+      sectionIndex++;
+    }
+
+    return entries;
+  }
+
+  String _formatDateHeaderLabel(DateTime date) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final yesterday = today.subtract(const Duration(days: 1));
+    final fullDate = DateFormat('MMM d, yyyy').format(date);
+
+    if (date == today) {
+      return 'Today • $fullDate';
+    } else if (date == yesterday) {
+      return 'Yesterday • $fullDate';
+    }
+    return DateFormat('EEE, MMM d, yyyy').format(date);
+  }
+
+  Widget _buildDateHeader(BuildContext context, _DateHeaderEntry header) {
+    final primary = Theme.of(context).primaryColor;
+    final label = _formatDateHeaderLabel(header.date);
+
+    return Padding(
+      padding: EdgeInsets.only(top: header.isFirstSection ? 2 : 16, bottom: 14),
+      child: Row(
+        children: [
+          Expanded(
+            child: Container(
+              height: 1,
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [
+                    Colors.grey.shade300.withOpacity(0.1),
+                    Colors.grey.shade300,
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Flexible(
+            flex: 0,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: Colors.grey.shade200),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withOpacity(0.04),
+                    blurRadius: 8,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.calendar_today_rounded, size: 12, color: primary),
+                  const SizedBox(width: 6),
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.grey.shade800,
+                      letterSpacing: 0.1,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 1.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: primary.withOpacity(0.1),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      '${header.count}',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: primary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Container(
+              height: 1,
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [
+                    Colors.grey.shade300,
+                    Colors.grey.shade300.withOpacity(0.1),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final timelineAsync = ref.watch(stepTimelineProvider(widget.step.id));
 
     final currentWorkerId = ref.read(jobServiceProvider).currentWorkerId;
+    final bool isWideScreen = MediaQuery.sizeOf(context).width > 800;
 
     Widget buildListContent() {
       return Container(
@@ -603,22 +805,6 @@ class _TimelineBottomSheetState extends ConsumerState<TimelineBottomSheet> {
           error: (err, _) => Center(child: Text("Error: $err")),
           data: (events) {
             final filteredEvents = _applyFilters(events);
-            // The comment/attachment referenced by a push is brought to the
-            // top and highlighted, rather than opening an unrelated part of
-            // a long discussion. All events are still shown once.
-            int focusedIndex = filteredEvents.indexWhere((event) {
-              if (event is! TimelineEvent) return false;
-              return (widget.focusCommentId != null &&
-                      event.itemType == TimelineItemType.COMMENT &&
-                      event.id == widget.focusCommentId) ||
-                  (widget.focusAttachmentId != null &&
-                      event.itemType == TimelineItemType.ATTACHMENT &&
-                      event.id == widget.focusAttachmentId);
-            });
-            if (focusedIndex > 0) {
-              filteredEvents.insert(0, filteredEvents.removeAt(focusedIndex));
-              focusedIndex = 0;
-            }
 
             if (filteredEvents.isEmpty) {
               return RefreshIndicator(
@@ -650,45 +836,87 @@ class _TimelineBottomSheetState extends ConsumerState<TimelineBottomSheet> {
               );
             }
 
+            final groupedEntries = _buildGroupedEntries(filteredEvents);
+
             return RefreshIndicator(
               onRefresh: () =>
                   ref.refresh(stepTimelineProvider(widget.step.id).future),
               child: ListView.builder(
                 controller: widget.scrollController,
                 physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.all(16),
-                itemCount: filteredEvents.length,
-                itemBuilder: (context, index) =>
-                    focusedIndex == index &&
-                            (widget.focusCommentId != null ||
-                                widget.focusAttachmentId != null)
-                        ? Container(
-                            padding: const EdgeInsets.all(8),
-                            margin: const EdgeInsets.only(bottom: 12),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFF0F3FF),
-                              border: Border.all(color: const Color(0xFF8496DF)),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                padding: EdgeInsets.symmetric(
+                  horizontal: isWideScreen ? 24 : 16,
+                  vertical: 16,
+                ),
+                itemCount: groupedEntries.length,
+                itemBuilder: (context, index) {
+                  final entry = groupedEntries[index];
+
+                  Widget child;
+                  if (entry is _FocusedTimelineEntry) {
+                    child = Container(
+                      padding: const EdgeInsets.all(10),
+                      margin: const EdgeInsets.only(bottom: 12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF0F3FF),
+                        border: Border.all(color: const Color(0xFF8496DF)),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Padding(
+                            padding: EdgeInsets.only(bottom: 8),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
                               children: [
-                                const Text('From notification',
-                                    style: TextStyle(fontWeight: FontWeight.bold,
-                                        color: Color(0xFF425CDB))),
-                                TimelineItemWidget(
-                                  event: filteredEvents[index] as TimelineEvent,
-                                  isLast: index == filteredEvents.length - 1,
-                                  currentWorkerId: currentWorkerId,
+                                Icon(
+                                  Icons.notifications_active_rounded,
+                                  size: 14,
+                                  color: Color(0xFF425CDB),
+                                ),
+                                SizedBox(width: 6),
+                                Text(
+                                  'From notification',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 12,
+                                    color: Color(0xFF425CDB),
+                                  ),
                                 ),
                               ],
                             ),
-                          )
-                        : TimelineItemWidget(
-                            event: filteredEvents[index] as TimelineEvent,
-                            isLast: index == filteredEvents.length - 1,
-                            currentWorkerId: currentWorkerId,
                           ),
+                          TimelineItemWidget(
+                            event: entry.event,
+                            isLast: true,
+                            currentWorkerId: currentWorkerId,
+                            showFullDate: true,
+                          ),
+                        ],
+                      ),
+                    );
+                  } else if (entry is _DateHeaderEntry) {
+                    child = _buildDateHeader(context, entry);
+                  } else {
+                    final item = entry as _EventTimelineEntry;
+                    child = TimelineItemWidget(
+                      event: item.event,
+                      isLast: item.isLastInGroup,
+                      currentWorkerId: currentWorkerId,
+                    );
+                  }
+
+                  if (isWideScreen) {
+                    return Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 760),
+                        child: child,
+                      ),
+                    );
+                  }
+                  return child;
+                },
               ),
             );
           },
@@ -851,7 +1079,7 @@ class _TimelineBottomSheetState extends ConsumerState<TimelineBottomSheet> {
   }
 
   Widget _buildGalleryView(
-    List<dynamic> events,
+    List<TimelineEvent> events,
     ScrollController? scrollController,
   ) {
     return GridView.builder(
@@ -866,7 +1094,7 @@ class _TimelineBottomSheetState extends ConsumerState<TimelineBottomSheet> {
       ),
       itemCount: events.length,
       itemBuilder: (context, index) {
-        final event = events[index] as TimelineEvent;
+        final event = events[index];
         final fileUrl = event.fileUrl;
 
         return InkWell(
@@ -1057,9 +1285,8 @@ class _TimelineBottomSheetState extends ConsumerState<TimelineBottomSheet> {
     );
   }
 
-  List<dynamic> _applyFilters(List<dynamic> events) {
-    return events.where((e) {
-      if (e is! TimelineEvent) return false;
+  List<TimelineEvent> _applyFilters(List<dynamic> events) {
+    return events.whereType<TimelineEvent>().where((e) {
       if (_isAttachmentOnlyMode && !e.isAttachment) return false;
       if (_selectedFilterTypes.isNotEmpty &&
           !_selectedFilterTypes.contains(e.discussionType)) {

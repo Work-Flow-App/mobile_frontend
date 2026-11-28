@@ -8,27 +8,31 @@ class TimelineItemWidget extends StatelessWidget {
   final TimelineEvent event;
   final bool isLast;
   final int currentWorkerId;
+  final bool showFullDate;
 
   const TimelineItemWidget({
     super.key,
     required this.event,
     required this.isLast,
     required this.currentWorkerId,
+    this.showFullDate = false,
   });
 
   // Helper method to open URLs
   Future<void> _openFileUrl(BuildContext context, String url) async {
     final Uri uri = Uri.parse(url);
     try {
-      // mode: LaunchMode.externalApplication is crucial.
-      // It forces the OS to open the browser/PDF viewer, which allows downloading.
+      // mode: LaunchMode.externalApplication forces the OS to open
+      // the browser/PDF viewer, which allows downloading.
       if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
         throw Exception('Could not launch $url');
       }
     } catch (e) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('Could not open file: $e')));
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Could not open file: $e')));
+      }
     }
   }
 
@@ -51,7 +55,7 @@ class TimelineItemWidget extends StatelessWidget {
           ),
           body: Center(
             child: InteractiveViewer(
-              panEnabled: true, // Set it to false to prevent panning.
+              panEnabled: true,
               minScale: 0.5,
               maxScale: 4,
               child: Image.network(imageUrl),
@@ -64,46 +68,54 @@ class TimelineItemWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final time = DateFormat('MMM d, yyyy • h:mm a').format(event.createdAt);
+    final localTime = event.createdAt.toLocal();
+    final use24Hour = MediaQuery.alwaysUse24HourFormatOf(context);
+    final timePattern = use24Hour ? 'HH:mm' : 'h:mm a';
+
+    final timeLabel = showFullDate
+        ? DateFormat('MMM d, yyyy • $timePattern').format(localTime)
+        : DateFormat(timePattern).format(localTime);
+
+    final fullDateTimeTooltip = DateFormat(
+      'EEEE, MMM d, yyyy • $timePattern',
+    ).format(localTime);
+
     final displayName = event.actorId == currentWorkerId
         ? "You"
         : (event.actorUsername ?? "User #${event.actorId}");
 
-    return IntrinsicHeight(
+    return Padding(
+      padding: EdgeInsets.only(bottom: isLast ? 4 : 18),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _buildAvatarLine(),
+          _buildAvatar(),
           const SizedBox(width: 12),
           Expanded(
-            child: Padding(
-              padding: const EdgeInsets.only(bottom: 20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _buildHeader(displayName, time),
-                  const SizedBox(height: 6),
-                  // Display Description if it exists
-                  if (event.description != null &&
-                      event.description!.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 6),
-                      child: Text(
-                        event.description!,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.bold,
-                          color: Colors.black87,
-                        ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _buildHeader(displayName, timeLabel, fullDateTimeTooltip),
+                const SizedBox(height: 8),
+                // Display Description if it exists
+                if (event.description != null && event.description!.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Text(
+                      event.description!,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: Colors.black87,
                       ),
                     ),
-                  if (event.isAttachment ||
-                      event.fileUrl != null ||
-                      event.thumbnailUrl != null)
-                    _buildAttachmentContent(context)
-                  else
-                    _buildCommentContent(),
-                ],
-              ),
+                  ),
+                if (event.isAttachment ||
+                    event.fileUrl != null ||
+                    event.thumbnailUrl != null)
+                  _buildAttachmentContent(context)
+                else
+                  _buildCommentContent(),
+              ],
             ),
           ),
         ],
@@ -111,70 +123,96 @@ class TimelineItemWidget extends StatelessWidget {
     );
   }
 
-  Widget _buildAvatarLine() {
-    return Column(
-      children: [
-        const CircleAvatar(
-          radius: 16,
-          backgroundColor: Colors.white,
-          child: Icon(Icons.person, color: Colors.black54, size: 20),
+  Widget _buildAvatar() {
+    return Container(
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        border: Border.all(
+          color: event.discussionType.color.withOpacity(0.25),
+          width: 1.5,
         ),
-        if (!isLast)
-          Expanded(
-            child: Container(
-              width: 2,
-              margin: const EdgeInsets.symmetric(vertical: 4),
-              color: Colors.grey[300],
-            ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.05),
+            blurRadius: 4,
+            offset: const Offset(0, 1),
           ),
-      ],
+        ],
+      ),
+      child: const CircleAvatar(
+        radius: 15,
+        backgroundColor: Colors.white,
+        child: Icon(Icons.person, color: Colors.black54, size: 18),
+      ),
     );
   }
 
-  Widget _buildHeader(String name, String time) {
-    return Row(
+  Widget _buildHeader(
+    String name,
+    String timeLabel,
+    String fullDateTimeTooltip,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Expanded(
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(
+              child: Text(
+                name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 14,
+                  color: Colors.black87,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            // Type Badge
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: event.discussionType.color,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text(
+                event.discussionType.label,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 10,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 0.2,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 3),
+        Tooltip(
+          message: fullDateTimeTooltip,
           child: Row(
+            mainAxisSize: MainAxisSize.min,
             children: [
+              Icon(
+                Icons.schedule_rounded,
+                size: 12,
+                color: Colors.grey.shade500,
+              ),
+              const SizedBox(width: 4),
               Flexible(
                 child: Text(
-                  name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 14,
+                  timeLabel,
+                  style: TextStyle(
+                    color: Colors.grey.shade600,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
               ),
-              const SizedBox(width: 6),
-              Flexible(
-                child: Text(
-                  time,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Colors.grey, fontSize: 12),
-                ),
-              ),
             ],
-          ),
-        ),
-        const SizedBox(width: 8),
-        // Type Badge
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-          decoration: BoxDecoration(
-            color: event.discussionType.color,
-            borderRadius: BorderRadius.circular(4),
-          ),
-          child: Text(
-            event.discussionType.label,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 10,
-              fontWeight: FontWeight.bold,
-            ),
           ),
         ),
       ],

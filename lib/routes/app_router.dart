@@ -13,20 +13,25 @@ import 'package:mobile_frontend/screens/asset/assigned_assets_screen.dart';
 import 'package:mobile_frontend/screens/form/assigned_forms_screen.dart';
 import 'package:mobile_frontend/screens/form/form_detail_screen.dart';
 import 'package:mobile_frontend/models/form/form_model.dart';
+import 'package:mobile_frontend/models/notification/step_notification_args.dart';
+import 'package:mobile_frontend/models/notification/asset_notification_args.dart';
+import 'package:mobile_frontend/screens/notification/notification_center_screen.dart';
+import 'package:mobile_frontend/screens/notification/notification_preferences_screen.dart';
 
 final routerProvider = Provider<GoRouter>((ref) {
-  // 1. Watch Auth State for changes (Login, Logout, Role change)
-  final authState = ref.watch(authNotifierProvider);
+  // Keep a single router instance across auth changes. Recreating it causes
+  // dropped push-navigation events and clears the page stack.
+  final authRefresh = AuthStateListenable(ref.read(authNotifierProvider.notifier));
+  ref.onDispose(authRefresh.dispose);
 
-  return GoRouter(
+  final router = GoRouter(
     initialLocation: '/dashboard',
     // This listener triggers a refresh whenever AuthState changes
-    refreshListenable: AuthStateListenable(
-      ref.read(authNotifierProvider.notifier),
-    ),
+    refreshListenable: authRefresh,
     debugLogDiagnostics: true, // Helps debug redirects in console
 
     redirect: (context, state) {
+      final authState = ref.read(authNotifierProvider);
       final isLoggedIn = authState.status == AuthStatus.authenticated;
       final isLoggingIn =
           state.uri.path == '/login' || state.uri.path == '/signup';
@@ -87,15 +92,29 @@ final routerProvider = Provider<GoRouter>((ref) {
         path: '/step-detail',
         name: 'step-detail',
         builder: (context, state) {
-          final jobData = state.extra as JobData;
-          return StepDetailScreen(jobData: jobData);
+          final extra = state.extra;
+          if (extra is StepNotificationArgs) {
+            return StepDetailScreen(
+              jobData: extra.job,
+              initialSection: extra.section,
+              notificationCommentId: extra.commentId,
+              notificationAttachmentId: extra.attachmentId,
+            );
+          }
+          return StepDetailScreen(jobData: extra as JobData);
         },
       ),
 
       GoRoute(
         path: '/my-assets',
         name: 'my-assets',
-        builder: (context, state) => const AssignedAssetsScreen(),
+        builder: (context, state) {
+          final extra = state.extra;
+          return AssignedAssetsScreen(
+            focusAssignmentId: extra is AssetNotificationArgs ? extra.assignmentId : null,
+            focusAssetId: extra is AssetNotificationArgs ? extra.assetId : null,
+          );
+        },
       ),
 
       GoRoute(
@@ -110,6 +129,17 @@ final routerProvider = Provider<GoRouter>((ref) {
           final form = state.extra as FormSubmissionResponse;
           return FormDetailScreen(initialForm: form);
         },
+      ),
+
+      GoRoute(
+        path: '/notifications',
+        name: 'notifications',
+        builder: (context, state) => const NotificationCenterScreen(),
+      ),
+      GoRoute(
+        path: '/notification-preferences',
+        name: 'notification-preferences',
+        builder: (context, state) => const NotificationPreferencesScreen(),
       ),
 
       // --- Admin Only Routes (Example) ---
@@ -128,15 +158,23 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
     ],
   );
+  ref.onDispose(router.dispose);
+  return router;
 });
 
 // Helper class to convert Riverpod StateNotifier into a Listenable for GoRouter
 class AuthStateListenable extends ChangeNotifier {
   final AuthNotifier _notifier;
 
+  late final void Function() _removeListener;
+
   AuthStateListenable(this._notifier) {
-    _notifier.addListener((state) {
-      notifyListeners();
-    });
+    _removeListener = _notifier.addListener((state) => notifyListeners());
+  }
+
+  @override
+  void dispose() {
+    _removeListener();
+    super.dispose();
   }
 }

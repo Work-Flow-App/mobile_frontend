@@ -10,6 +10,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'dart:ui';
 import 'assigned_step_list_view.dart';
 import 'package:go_router/go_router.dart';
+import 'package:mobile_frontend/widgets/notification/notification_bell.dart';
 
 class HomeDashboard extends ConsumerWidget {
   const HomeDashboard({super.key});
@@ -165,6 +166,15 @@ class HomeDashboard extends ConsumerWidget {
                               title: 'My Tasks',
                               isSelected: true,
                               onTap: () => Navigator.pop(context),
+                            ),
+                            _buildMenuItem(
+                              context: context,
+                              icon: Icons.notifications_outlined,
+                              title: 'Notifications',
+                              onTap: () {
+                                Navigator.pop(context);
+                                context.push('/notifications');
+                              },
                             ),
                             _buildMenuItem(
                               context: context,
@@ -328,6 +338,7 @@ class HomeDashboard extends ConsumerWidget {
                   elevation: 2, // Gives a slight shadow when floating
                   shadowColor: Colors.black.withOpacity(0.3),
                   actions: const [
+                    WorkerNotificationBell(),
                     Padding(
                       padding: EdgeInsets.only(right: 16.0),
                       child: AppBranding(

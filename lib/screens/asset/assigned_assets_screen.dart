@@ -1,11 +1,23 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_frontend/providers/asset/asset_provider.dart';
+import 'package:mobile_frontend/models/asset/asset_model.dart';
 import 'package:mobile_frontend/widgets/asset/asset_card.dart';
 import 'package:mobile_frontend/widgets/app_branding.dart';
 
 class AssignedAssetsScreen extends ConsumerWidget {
-  const AssignedAssetsScreen({super.key});
+  final int? focusAssignmentId;
+  final int? focusAssetId;
+
+  const AssignedAssetsScreen({
+    super.key,
+    this.focusAssignmentId,
+    this.focusAssetId,
+  });
+
+  bool _isFocused(AssetAssignment asset) =>
+      (focusAssignmentId != null && asset.assignmentId == focusAssignmentId) ||
+      (focusAssetId != null && asset.assetId == focusAssetId);
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -62,6 +74,12 @@ class AssignedAssetsScreen extends ConsumerWidget {
             ),
           ),
           data: (assets) {
+            // Put the refreshed asset referenced by the notification first.
+            final sorted = List<AssetAssignment>.of(assets);
+            if (focusAssignmentId != null || focusAssetId != null) {
+              sorted.sort((a, b) =>
+                  (_isFocused(b) ? 1 : 0) - (_isFocused(a) ? 1 : 0));
+            }
             if (assets.isEmpty) {
               return const Center(
                 child: Text(
@@ -87,19 +105,19 @@ class AssignedAssetsScreen extends ConsumerWidget {
                         // INCREASED: Gave the card more vertical room for SLA & Notes
                         mainAxisExtent: 620,
                       ),
-                      itemCount: assets.length,
+                      itemCount: sorted.length,
                       itemBuilder: (context, index) =>
                           // PASSING isGrid: true
-                          AssetCard(asset: assets[index], isGrid: true),
+                          AssetCard(asset: sorted[index], isGrid: true),
                     );
                   } else {
                     return ListView.builder(
                       padding: const EdgeInsets.all(16),
                       physics: const AlwaysScrollableScrollPhysics(),
-                      itemCount: assets.length,
+                      itemCount: sorted.length,
                       itemBuilder: (context, index) =>
                           // PASSING isGrid: false
-                          AssetCard(asset: assets[index], isGrid: false),
+                          AssetCard(asset: sorted[index], isGrid: false),
                     );
                   }
                 },

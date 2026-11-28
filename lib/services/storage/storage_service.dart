@@ -9,6 +9,7 @@ class StorageService {
   static const _accessTokenKey = 'accessToken';
   static const _refreshTokenKey = 'refreshToken';
   static const _userRoleKey = 'userRole';
+  static const _pushTokenKey = 'registeredFcmToken';
 
   Future<void> saveAuthData({
     required String accessToken,
@@ -23,6 +24,11 @@ class StorageService {
   Future<String?> getAccessToken() => _storage.read(key: _accessTokenKey);
   Future<String?> getRefreshToken() => _storage.read(key: _refreshTokenKey);
   Future<String?> getUserRole() => _storage.read(key: _userRoleKey);
+
+  Future<void> savePushToken(String token) =>
+      _storage.write(key: _pushTokenKey, value: token);
+  Future<String?> getPushToken() => _storage.read(key: _pushTokenKey);
+  Future<void> deletePushToken() => _storage.delete(key: _pushTokenKey);
 
   Future<void> clearAll() async {
     await _storage.deleteAll();

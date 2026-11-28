@@ -29,16 +29,13 @@ class JobService {
   // GET /worker/job-workflow-steps/{id}/discussion
   // This endpoint aggregates comments and attachments
   Future<List<TimelineEvent>> getStepTimeline(int stepId) async {
-    try {
-      final response = await _dio.get(
-        '/worker/job-workflow-steps/$stepId/discussion',
-      );
-      final List data = response.data; // [cite: 32]
-      return data.map((json) => TimelineEvent.fromJson(json)).toList();
-    } catch (e) {
-      // Return empty list on error to avoid breaking UI, log in real app
-      return [];
-    }
+    // Do not silently turn network failures into an empty discussion: on a
+    // notification deep link that would make new comments look missing.
+    final response = await _dio.get(
+      '/worker/job-workflow-steps/$stepId/discussion',
+    );
+    final List data = response.data;
+    return data.map((json) => TimelineEvent.fromJson(json)).toList();
   }
 
   // POST /worker/job-workflow-steps/{id}/start
@@ -126,16 +123,11 @@ class JobService {
 
   // GET /worker/job-workflow-steps/{id}/visits
   Future<WorkLogResponse> getWorkLogs(int stepId) async {
-    try {
-      final response = await _dio.get(
-        '/worker/job-workflow-steps/$stepId/visits',
-      );
-      // Parse the new map response instead of a list
-      return WorkLogResponse.fromJson(response.data);
-    } catch (e) {
-      // Return an empty response object on error to avoid breaking UI
-      return WorkLogResponse(visitLogs: [], totalWorkedMinutes: 0);
-    }
+    // Surface load failures instead of showing a misleading zero-log state.
+    final response = await _dio.get(
+      '/worker/job-workflow-steps/$stepId/visits',
+    );
+    return WorkLogResponse.fromJson(response.data);
   }
 
   // POST /worker/job-workflow-steps/{id}/visits

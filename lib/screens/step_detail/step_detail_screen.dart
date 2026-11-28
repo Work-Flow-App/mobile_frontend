@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_frontend/models/job/job_model.dart';
+import 'package:mobile_frontend/models/notification/step_notification_args.dart';
 import 'package:mobile_frontend/models/job/timeline_model.dart';
 import 'package:mobile_frontend/providers/job/job_provider.dart';
 import 'package:mobile_frontend/widgets/app_branding.dart';
@@ -19,11 +20,17 @@ class StepDetailScreen extends ConsumerStatefulWidget {
   // CHANGED: Accept the full JobData wrapper instead of just JobStep
   final JobData jobData;
   final bool isEmbedded;
+  final StepNotificationSection initialSection;
+  final int? notificationCommentId;
+  final int? notificationAttachmentId;
 
   const StepDetailScreen({
     super.key,
     required this.jobData,
     this.isEmbedded = false,
+    this.initialSection = StepNotificationSection.overview,
+    this.notificationCommentId,
+    this.notificationAttachmentId,
   });
 
   @override
@@ -31,6 +38,25 @@ class StepDetailScreen extends ConsumerStatefulWidget {
 }
 
 class _StepDetailScreenState extends ConsumerState<StepDetailScreen> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || widget.initialSection == StepNotificationSection.overview) return;
+      // On tablets activity is already visible in the split view.
+      final tablet = MediaQuery.sizeOf(context).width > 800;
+      if (widget.initialSection == StepNotificationSection.activity && !tablet) {
+        _showCommentsBottomSheet(
+          context, widget.jobData.step, true,
+          focusCommentId: widget.notificationCommentId,
+          focusAttachmentId: widget.notificationAttachmentId,
+        );
+      } else if (widget.initialSection == StepNotificationSection.workLogs) {
+        _showWorkLogsBottomSheet(context, widget.jobData.step, true);
+      }
+    });
+  }
+
   // Helper method to show a confirmation dialog
   void _showConfirmationDialog({
     required BuildContext context,
@@ -396,7 +422,12 @@ class _StepDetailScreenState extends ConsumerState<StepDetailScreen> {
         Expanded(
           child: Container(
             color: Colors.grey[50],
-            child: TimelineBottomSheet(step: step, canEdit: canEdit),
+            child: TimelineBottomSheet(
+              step: step,
+              canEdit: canEdit,
+              focusCommentId: widget.notificationCommentId,
+              focusAttachmentId: widget.notificationAttachmentId,
+            ),
           ),
         ),
       ],
@@ -406,8 +437,10 @@ class _StepDetailScreenState extends ConsumerState<StepDetailScreen> {
   void _showCommentsBottomSheet(
     BuildContext context,
     JobStep step,
-    bool canEdit,
-  ) {
+    bool canEdit, {
+    int? focusCommentId,
+    int? focusAttachmentId,
+  }) {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -446,6 +479,8 @@ class _StepDetailScreenState extends ConsumerState<StepDetailScreen> {
                         step: step,
                         canEdit: canEdit,
                         scrollController: scrollController,
+                        focusCommentId: focusCommentId,
+                        focusAttachmentId: focusAttachmentId,
                       ),
                     ),
                   ],
@@ -521,12 +556,16 @@ class TimelineBottomSheet extends ConsumerStatefulWidget {
   final JobStep step;
   final bool canEdit;
   final ScrollController? scrollController;
+  final int? focusCommentId;
+  final int? focusAttachmentId;
 
   const TimelineBottomSheet({
     super.key,
     required this.step,
     required this.canEdit,
     this.scrollController,
+    this.focusCommentId,
+    this.focusAttachmentId,
   });
 
   @override
@@ -564,6 +603,22 @@ class _TimelineBottomSheetState extends ConsumerState<TimelineBottomSheet> {
           error: (err, _) => Center(child: Text("Error: $err")),
           data: (events) {
             final filteredEvents = _applyFilters(events);
+            // The comment/attachment referenced by a push is brought to the
+            // top and highlighted, rather than opening an unrelated part of
+            // a long discussion. All events are still shown once.
+            int focusedIndex = filteredEvents.indexWhere((event) {
+              if (event is! TimelineEvent) return false;
+              return (widget.focusCommentId != null &&
+                      event.itemType == TimelineItemType.COMMENT &&
+                      event.id == widget.focusCommentId) ||
+                  (widget.focusAttachmentId != null &&
+                      event.itemType == TimelineItemType.ATTACHMENT &&
+                      event.id == widget.focusAttachmentId);
+            });
+            if (focusedIndex > 0) {
+              filteredEvents.insert(0, filteredEvents.removeAt(focusedIndex));
+              focusedIndex = 0;
+            }
 
             if (filteredEvents.isEmpty) {
               return RefreshIndicator(
@@ -603,11 +658,37 @@ class _TimelineBottomSheetState extends ConsumerState<TimelineBottomSheet> {
                 physics: const AlwaysScrollableScrollPhysics(),
                 padding: const EdgeInsets.all(16),
                 itemCount: filteredEvents.length,
-                itemBuilder: (context, index) => TimelineItemWidget(
-                  event: filteredEvents[index] as TimelineEvent,
-                  isLast: index == filteredEvents.length - 1,
-                  currentWorkerId: currentWorkerId,
-                ),
+                itemBuilder: (context, index) =>
+                    focusedIndex == index &&
+                            (widget.focusCommentId != null ||
+                                widget.focusAttachmentId != null)
+                        ? Container(
+                            padding: const EdgeInsets.all(8),
+                            margin: const EdgeInsets.only(bottom: 12),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF0F3FF),
+                              border: Border.all(color: const Color(0xFF8496DF)),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text('From notification',
+                                    style: TextStyle(fontWeight: FontWeight.bold,
+                                        color: Color(0xFF425CDB))),
+                                TimelineItemWidget(
+                                  event: filteredEvents[index] as TimelineEvent,
+                                  isLast: index == filteredEvents.length - 1,
+                                  currentWorkerId: currentWorkerId,
+                                ),
+                              ],
+                            ),
+                          )
+                        : TimelineItemWidget(
+                            event: filteredEvents[index] as TimelineEvent,
+                            isLast: index == filteredEvents.length - 1,
+                            currentWorkerId: currentWorkerId,
+                          ),
               ),
             );
           },

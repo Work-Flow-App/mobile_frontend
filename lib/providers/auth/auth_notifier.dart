@@ -4,6 +4,7 @@ import 'package:mobile_frontend/models/auth/auth_state.dart';
 import 'package:mobile_frontend/services/auth/auth_service.dart';
 import 'package:mobile_frontend/services/storage/storage_service.dart';
 import 'package:mobile_frontend/providers/job/job_provider.dart';
+import 'package:mobile_frontend/services/notification/notification_runtime.dart';
 
 // Explicit type definition to prevent circularity error
 final StateNotifierProvider<AuthNotifier, AuthState> authNotifierProvider =
@@ -19,6 +20,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
   final Ref ref;
   final AuthService _authService;
   final StorageService _storage;
+  bool _isLoggingOut = false;
 
   AuthNotifier(this.ref, this._authService, this._storage)
     : super(const AuthState()) {
@@ -124,12 +126,24 @@ class AuthNotifier extends StateNotifier<AuthState> {
     }
   }
 
-  Future<void> logout() async {
+  Future<void> logout({bool unregisterDevice = true}) async {
+    if (_isLoggingOut) return;
+    _isLoggingOut = true;
+    try {
+      // Manual logout: unregister while JWT is valid. When a session is
+      // server-revoked, clear locally without waiting for a doomed API call.
+      await ref.read(notificationRuntimeProvider).deactivate(
+        unregister: unregisterDevice,
+      );
+    } catch (_) {
+      // Local session clearance must happen even without network access.
+    }
     await _storage.clearAll();
 
     _clearJobCache();
 
     state = const AuthState(status: AuthStatus.unauthenticated);
+    _isLoggingOut = false;
   }
 
   void _clearJobCache() {

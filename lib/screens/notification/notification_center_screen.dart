@@ -35,12 +35,19 @@ class _NotificationCenterScreenState
       final notifier = ref.read(workerNotificationsProvider.notifier);
       notifier.refresh();
       notifier.refreshCount();
+      ref.invalidate(assignedStepsFutureProvider);
     });
   }
 
   Future<void> _refresh() async {
     final notifier = ref.read(workerNotificationsProvider.notifier);
-    await Future.wait([notifier.refresh(), notifier.refreshCount()]);
+    await Future.wait([
+      notifier.refresh(),
+      notifier.refreshCount(),
+      ref
+          .refresh(assignedStepsFutureProvider.future)
+          .catchError((_) => <JobData>[]),
+    ]);
   }
 
   void _notify(String text, {bool error = false}) {
@@ -106,15 +113,18 @@ class _NotificationCenterScreenState
 
   Future<void> _quickStart(JobData job, WorkerNotification notification) async {
     if (_workingSteps.contains(job.step.id)) return;
+    final isStart = job.step.status == StepStatus.NOT_STARTED;
     final approved = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text(
-          'Update step',
-          style: TextStyle(fontWeight: FontWeight.bold),
+        title: Text(
+          isStart ? 'Start Step' : 'Mark as Ongoing',
+          style: const TextStyle(fontWeight: FontWeight.bold),
         ),
         content: Text(
-          'Start or mark "${job.step.name}" ongoing, depending on its current status?',
+          isStart
+              ? 'Are you sure you want to start "${job.step.name}"?'
+              : 'Are you sure you want to mark "${job.step.name}" as ongoing?',
         ),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         actions: [
@@ -125,7 +135,7 @@ class _NotificationCenterScreenState
           ElevatedButton(
             style: NotificationStyle.primaryButton,
             onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('Confirm'),
+            child: Text(isStart ? 'Start Step' : 'Mark Ongoing'),
           ),
         ],
       ),
@@ -133,6 +143,7 @@ class _NotificationCenterScreenState
     if (approved != true || !mounted) return;
     setState(() => _workingSteps.add(job.step.id));
     try {
+      // A notification may outlive a task assignment or status. Revalidate before writing.
       final service = ref.read(jobServiceProvider);
       final currentSteps = await service.getAssignedSteps();
       final matches = currentSteps.where((data) => data.step.id == job.step.id);
@@ -169,7 +180,6 @@ class _NotificationCenterScreenState
     }
   }
 
-  /// Counts items per date bucket so headers display accurate badges.
   Map<String, int> _groupCounts(List<WorkerNotification> items) {
     final counts = <String, int>{};
     for (final item in items) {
@@ -317,7 +327,6 @@ class _NotificationCenterScreenState
                 ),
               ),
             ),
-
           SliverToBoxAdapter(
             child: Padding(
               padding: EdgeInsets.fromLTRB(
@@ -341,7 +350,6 @@ class _NotificationCenterScreenState
               ),
             ),
           ),
-
           if (state.error != null)
             SliverToBoxAdapter(
               child: Padding(
@@ -354,7 +362,6 @@ class _NotificationCenterScreenState
                 child: _buildErrorBanner(state.error!),
               ),
             ),
-
           if (state.loading && state.items.isEmpty)
             const SliverFillRemaining(
               hasScrollBody: false,
@@ -434,7 +441,7 @@ class _NotificationCenterScreenState
                                 },
                           onQuickStart:
                               job != null &&
-                                  item.type == 'WORKER_ASSIGNED' &&
+                                  !item.isUnassignment &&
                                   (job.step.status == StepStatus.NOT_STARTED ||
                                       job.step.status == StepStatus.INITIATED)
                               ? () => _quickStart(job!, item)
@@ -446,7 +453,6 @@ class _NotificationCenterScreenState
                 }, childCount: state.items.length),
               ),
             ),
-
           if (state.hasNext)
             SliverToBoxAdapter(
               child: Padding(
@@ -479,7 +485,6 @@ class _NotificationCenterScreenState
                 ),
               ),
             ),
-
           const SliverToBoxAdapter(child: SizedBox(height: 36)),
         ],
       ),

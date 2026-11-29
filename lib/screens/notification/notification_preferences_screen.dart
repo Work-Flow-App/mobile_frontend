@@ -347,10 +347,9 @@ class _NotificationPreferencesScreenState
             const SizedBox(width: 10),
             Expanded(
               child: Text(
-                'Saved for your account. Your notification history stays '
-                'available even if delivery is switched off. Device push also '
-                'depends on your iOS or Android notification permissions. '
-                'Email delivery is not yet available.',
+                'Device Push: Alerts sent directly to your device, even when the app is closed.\n\n'
+                'In-App Updates: Notifications available within the app.\n\n'
+                'Both require you to be logged in. Device Push also requires notification permissions.',
                 style: TextStyle(
                   color: Colors.grey.shade700,
                   fontSize: 12.5,

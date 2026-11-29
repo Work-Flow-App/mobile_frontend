@@ -28,6 +28,7 @@ class NotificationCard extends StatelessWidget {
     final unread = !notification.isRead;
     final visual = NotificationStyle.visualForType(notification.type);
     final use24Hour = MediaQuery.alwaysUse24HourFormatOf(context);
+    final isInitiated = job?.step.status == StepStatus.INITIATED;
     final typeLabel =
         notification.type == 'STEP_STATUS_CHANGED' &&
             notification.newStatus != null
@@ -66,7 +67,7 @@ class NotificationCard extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      // Header row: circular icon + title + timestamp + unread dot
+                      // Header row: circular icon + title + unread indicator
                       Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -237,8 +238,12 @@ class NotificationCard extends StatelessWidget {
                             FilledButton.tonalIcon(
                               onPressed: isBusy ? null : onQuickStart,
                               style: FilledButton.styleFrom(
-                                backgroundColor: Colors.teal.shade50,
-                                foregroundColor: Colors.teal.shade700,
+                                backgroundColor: isInitiated
+                                    ? Colors.teal.shade50
+                                    : Colors.blue.shade50,
+                                foregroundColor: isInitiated
+                                    ? Colors.teal.shade700
+                                    : Colors.blue.shade700,
                                 minimumSize: const Size(44, 36),
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 12,
@@ -247,14 +252,14 @@ class NotificationCard extends StatelessWidget {
                                   borderRadius: BorderRadius.circular(10),
                                 ),
                               ),
-                              icon: const Icon(
-                                Icons.play_arrow_rounded,
+                              icon: Icon(
+                                isInitiated
+                                    ? Icons.sync_rounded
+                                    : Icons.play_arrow_rounded,
                                 size: 17,
                               ),
                               label: Text(
-                                job?.step.status == StepStatus.INITIATED
-                                    ? 'Set ongoing'
-                                    : 'Start task',
+                                isInitiated ? 'Mark Ongoing' : 'Start Step',
                                 style: const TextStyle(
                                   fontWeight: FontWeight.w700,
                                   fontSize: 12.5,

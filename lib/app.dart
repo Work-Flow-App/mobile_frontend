@@ -39,9 +39,9 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         },
         onForceLogout: () async {
           if (!mounted) return;
-          await ref.read(authNotifierProvider.notifier).logout(
-            unregisterDevice: false,
-          );
+          await ref
+              .read(authNotifierProvider.notifier)
+              .logout(unregisterDevice: false);
         },
       );
       if (mounted) _syncAuth(ref.read(authNotifierProvider));

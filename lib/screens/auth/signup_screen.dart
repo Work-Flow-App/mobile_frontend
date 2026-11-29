@@ -3,7 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:mobile_frontend/models/auth/auth_state.dart';
 import 'package:mobile_frontend/providers/auth/auth_notifier.dart';
-import 'package:mobile_frontend/widgets/floow_logo.dart';
+import 'package:mobile_frontend/widgets/app_branding.dart';
 
 class SignupScreen extends ConsumerStatefulWidget {
   const SignupScreen({super.key});
@@ -66,11 +66,26 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 // --- LOGO ---
-                const FloowLogo(
-                  isAppBar: false,
-                  textColor: Colors.black,
-                  iconSize: 40,
-                  fontSize: 28,
+                const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    AppBranding(
+                      size: 40,
+                      showText: false,
+                    ),
+                    SizedBox(width: 10),
+                    Text(
+                      'Floow',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w900,
+                        fontSize: 28,
+                        color: Colors.black,
+                        letterSpacing: 1.0,
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 30),
 

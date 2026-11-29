@@ -221,7 +221,7 @@ class NotificationCard extends StatelessWidget {
                                     ),
                                   )
                                 : Icon(
-                                    notification.isUnassignment
+                                    notification.isInformational
                                         ? Icons.check_circle_outline_rounded
                                         : Icons.arrow_outward_rounded,
                                     size: 16,
@@ -302,9 +302,9 @@ class NotificationCard extends StatelessWidget {
   }
 
   String _primaryActionLabel() {
-    if (notification.isUnassignment) return 'Acknowledge';
+    if (notification.isInformational) return 'Acknowledge';
     if (notification.isFormNotification) return 'View form';
-    if (notification.isAssetNotification) return 'View assets';
+    if (notification.isAssetNotification) return 'View asset';
     if (notification.stepId != null) return 'View task';
     return 'Open';
   }

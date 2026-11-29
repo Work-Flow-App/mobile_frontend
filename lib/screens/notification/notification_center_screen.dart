@@ -89,7 +89,7 @@ class _NotificationCenterScreenState
         case NotificationOpenResult.opened:
           break;
         case NotificationOpenResult.noDestination:
-          if (!notification.isUnassignment) {
+          if (!notification.isInformational) {
             _notify('This notification has no worker-app destination');
           }
           break;
@@ -441,7 +441,7 @@ class _NotificationCenterScreenState
                                 },
                           onQuickStart:
                               job != null &&
-                                  !item.isUnassignment &&
+                                  !item.isInformational &&
                                   (job.step.status == StepStatus.NOT_STARTED ||
                                       job.step.status == StepStatus.INITIATED)
                               ? () => _quickStart(job!, item)

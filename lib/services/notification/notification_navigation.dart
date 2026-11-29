@@ -16,6 +16,9 @@ enum NotificationOpenResult { opened, noDestination, unavailable, failed }
 
 class WorkerNotificationNavigation {
   static StepNotificationSection _sectionFor(WorkerNotification notification) {
+    if (notification.type == 'STEP_SLA_BREACHED') {
+      return StepNotificationSection.overview;
+    }
     final action = notification.metadata['action']?.toString();
     if (notification.type == 'VISIT_LOG_ADDED' || action == 'OPEN_VISIT_LOGS') {
       return StepNotificationSection.workLogs;
@@ -33,14 +36,14 @@ class WorkerNotificationNavigation {
     required WidgetRef ref,
     required WorkerNotification notification,
   }) async {
-    // The inbox is history: remove/unassign notifications are informational.
+    // The inbox is history: returned/unassigned notifications are informational.
     // The backend may still attach a URL to them, but that URL is not safe.
     try {
       await ref.read(workerNotificationsProvider.notifier).markRead(notification.id);
     } catch (_) {
       // Opening an otherwise accessible page must not depend on mark-read.
     }
-    if (notification.isUnassignment) return NotificationOpenResult.noDestination;
+    if (notification.isInformational) return NotificationOpenResult.noDestination;
 
     if (notification.isFormNotification) {
       try {
@@ -63,26 +66,23 @@ class WorkerNotificationNavigation {
     }
 
     if (notification.isAssetNotification) {
+      final target = AssetNotificationArgs(
+        assignmentId: notification.assignmentId,
+        assetId: notification.assetId,
+      );
+      if (target.assignmentId == null && target.assetId == null) {
+        return NotificationOpenResult.noDestination;
+      }
       try {
         final assets = await ref.read(assetServiceProvider).getAssignedAssets();
         ref.invalidate(assignedAssetsProvider);
-        final assignmentId = notification.assignmentId;
-        final assetId = notification.assetId;
-        // A returned asset isn't in the worker's active list any more: the
-        // refreshed assets overview is still useful. Other asset events
-        // require a currently assigned asset to avoid a misleading redirect.
-        if (notification.type != 'ASSET_RETURNED' &&
-            (assignmentId != null || assetId != null) &&
-            !assets.any((asset) => (assignmentId != null &&
-                asset.assignmentId == assignmentId) ||
-                (assetId != null && asset.assetId == assetId))) {
-          return NotificationOpenResult.unavailable;
-        }
+        final asset = target.resolve(assets);
+        if (asset == null) return NotificationOpenResult.unavailable;
         router.push(
           '/my-assets',
           extra: AssetNotificationArgs(
-            assignmentId: notification.type == 'ASSET_RETURNED' ? null : assignmentId,
-            assetId: notification.type == 'ASSET_RETURNED' ? null : assetId,
+            assignmentId: asset.assignmentId,
+            assetId: asset.assetId,
           ),
         );
         return NotificationOpenResult.opened;
@@ -121,7 +121,6 @@ class WorkerNotificationNavigation {
       }
     }
 
-    // Assignment notifications always contain stepId in the current backend.
     // Do not guess a step from jobWorkflowId or follow unknown admin links.
     return NotificationOpenResult.noDestination;
   }

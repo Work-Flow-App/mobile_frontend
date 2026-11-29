@@ -66,33 +66,40 @@ class WorkerNotification {
     );
   }
 
-  int? get submissionId {
-    final fromMetadata = _parseInt(metadata['submissionId']);
-    if (fromMetadata != null) return fromMetadata;
-    final match = RegExp(r'^/worker/forms/(\d+)(?:/|\?|$)').firstMatch(targetUrl ?? '');
-    return match == null ? null : int.tryParse(match.group(1)!);
+  // Read IDs from explicit metadata first, then from known worker URL paths.
+  // Uri.path supports absolute URLs and query strings without ever navigating
+  // to the backend URL itself.
+  int? _targetId(RegExp pattern) {
+    final uri = Uri.tryParse(targetUrl ?? '');
+    final match = uri == null ? null : pattern.firstMatch(uri.path);
+    return match == null ? null : _parseInt(match.group(1));
   }
 
-  int? get assetId {
-    final fromMetadata = _parseInt(metadata['assetId']);
-    if (fromMetadata != null) return fromMetadata;
-    final match = RegExp(r'^/worker/assets/(\d+)(?:/|\?|$)').firstMatch(targetUrl ?? '');
-    return match == null ? null : int.tryParse(match.group(1)!);
-  }
+  int? get submissionId =>
+      _parseInt(metadata['submissionId']) ??
+      _parseInt(metadata['formSubmissionId']) ??
+      _targetId(RegExp(r'^/worker/forms/(\d+)(?:/|$)'));
 
-  int? get assignmentId => _parseInt(metadata['assignmentId']);
+  int? get assetId =>
+      _parseInt(metadata['assetId']) ??
+      _targetId(RegExp(r'^/worker/assets/(\d+)(?:/|$)'));
+
+  int? get assignmentId =>
+      _parseInt(metadata['assignmentId']) ??
+      _parseInt(metadata['assetAssignmentId']) ??
+      _targetId(RegExp(r'^/worker/assets/assignments/(\d+)(?:/|$)'));
+
   int? get jobWorkflowId => _parseInt(metadata['jobWorkflowId']);
   String? get newStatus => metadata['newStatus']?.toString();
 
   bool get isUnassignment => NotificationTypes.isUnassignment(type);
+  bool get isInformational => isUnassignment || type == 'ASSET_RETURNED';
   bool get isFormNotification => NotificationTypes.isForm(type);
 
-  int? get stepId {
-    final value = _parseInt(metadata['stepId']);
-    if (value != null) return value;
-    final match = RegExp(r'^/worker/steps/(\d+)(?:/|\?|$)').firstMatch(targetUrl ?? '');
-    return match == null ? null : int.tryParse(match.group(1)!);
-  }
+  int? get stepId =>
+      _parseInt(metadata['stepId']) ??
+      _parseInt(metadata['jobWorkflowStepId']) ??
+      _targetId(RegExp(r'^/worker/(?:steps|job-workflow-steps)/(\d+)(?:/|$)'));
 
   bool get isAssetNotification => NotificationTypes.isAsset(type);
 

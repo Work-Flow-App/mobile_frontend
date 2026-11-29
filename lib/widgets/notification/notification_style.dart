@@ -1,7 +1,7 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
-/// Semantic icon and palette for a notification category or event type.
 class NotificationVisual {
   final IconData icon;
   final Color color;
@@ -14,11 +14,10 @@ class NotificationVisual {
   });
 }
 
-/// Shared visual tokens matching HomeDashboard, TaskStatsScreen, AssetCard,
-/// and StepInfoSection so notifications feel native to the rest of the app.
 abstract final class NotificationStyle {
   static const Color ink = Colors.black;
-  static const Color inkSoft = Color(0xFF2B2B2B);
+  static const Color inkSoft = Color(0xFF1F242D);
+  static const Color surfaceTint = Color(0xFFF6F7F9);
   static const Color textPrimary = Colors.black87;
   static Color get textMuted => Colors.grey.shade600;
   static Color get border => Colors.grey.shade200;
@@ -32,8 +31,13 @@ abstract final class NotificationStyle {
   static const double cardRadiusValue = 20;
   static BorderRadius get cardRadius => BorderRadius.circular(cardRadiusValue);
 
+  static bool isApplePlatform(BuildContext context) {
+    final platform = Theme.of(context).platform;
+    return platform == TargetPlatform.iOS || platform == TargetPlatform.macOS;
+  }
+
   static const LinearGradient heroGradient = LinearGradient(
-    colors: [Colors.black, Color(0xFF333333)],
+    colors: [Color(0xFF111318), Color(0xFF282D37)],
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
   );
@@ -44,32 +48,47 @@ abstract final class NotificationStyle {
     boxShadow: [
       BoxShadow(
         color: Colors.black.withOpacity(0.18),
-        blurRadius: 12,
-        offset: const Offset(0, 5),
+        blurRadius: 18,
+        offset: const Offset(0, 8),
       ),
     ],
   );
 
   static BoxDecoration cardDecoration({
     bool highlighted = false,
+    bool selected = false,
     Color? accentColor,
-  }) => BoxDecoration(
-    color: Colors.white,
-    borderRadius: cardRadius,
-    border: Border.all(
-      color: highlighted && accentColor != null
-          ? accentColor.withOpacity(0.28)
-          : Colors.grey.shade200,
-      width: 1.5,
-    ),
-    boxShadow: [
-      BoxShadow(
-        color: Colors.black.withOpacity(highlighted ? 0.05 : 0.03),
-        blurRadius: highlighted ? 16 : 10,
-        offset: const Offset(0, 5),
-      ),
-    ],
-  );
+  }) {
+    final borderColor = selected
+        ? Colors.black
+        : (highlighted && accentColor != null
+              ? accentColor.withOpacity(0.24)
+              : Colors.grey.shade200);
+
+    return BoxDecoration(
+      color: selected
+          ? const Color(0xFFF8F9FC)
+          : (highlighted && accentColor != null
+                ? Color.alphaBlend(accentColor.withOpacity(0.025), Colors.white)
+                : Colors.white),
+      borderRadius: cardRadius,
+      border: Border.all(color: borderColor, width: selected ? 1.8 : 1.2),
+      boxShadow: [
+        if (selected)
+          BoxShadow(
+            color: Colors.black.withOpacity(0.08),
+            blurRadius: 18,
+            offset: const Offset(0, 6),
+          )
+        else
+          BoxShadow(
+            color: Colors.black.withOpacity(highlighted ? 0.045 : 0.025),
+            blurRadius: highlighted ? 14 : 10,
+            offset: const Offset(0, 4),
+          ),
+      ],
+    );
+  }
 
   static ButtonStyle get primaryButton => ElevatedButton.styleFrom(
     backgroundColor: Colors.black,
@@ -86,8 +105,90 @@ abstract final class NotificationStyle {
     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
   );
 
-  /// Maps backend NotificationType values to Material colors used in
-  /// StepInfoSection, AssetCard, and TaskStatsScreen.
+  static Future<bool?> showAdaptiveConfirmDialog({
+    required BuildContext context,
+    required String title,
+    required String message,
+    required String confirmLabel,
+    String cancelLabel = 'Cancel',
+    bool isDestructive = false,
+  }) {
+    if (isApplePlatform(context)) {
+      return showCupertinoDialog<bool>(
+        context: context,
+        builder: (dialogContext) => CupertinoAlertDialog(
+          title: Text(title),
+          content: Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(message),
+          ),
+          actions: [
+            CupertinoDialogAction(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: Text(cancelLabel),
+            ),
+            CupertinoDialogAction(
+              isDefaultAction: !isDestructive,
+              isDestructiveAction: isDestructive,
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: Text(confirmLabel),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
+        content: Text(message),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: Text(
+              cancelLabel,
+              style: const TextStyle(color: Colors.black),
+            ),
+          ),
+          ElevatedButton(
+            style: isDestructive
+                ? ElevatedButton.styleFrom(
+                    backgroundColor: danger,
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  )
+                : primaryButton,
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(confirmLabel),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static IconData iconForGroup(String key) => switch (key) {
+    'group:forms' => Icons.assignment_outlined,
+    'group:assets' => Icons.inventory_2_outlined,
+    'group:workflows' => Icons.task_alt_rounded,
+    'group:discussion' => Icons.forum_outlined,
+    'group:alerts' => Icons.warning_amber_rounded,
+    _ => Icons.all_inbox_rounded,
+  };
+
+  static Color colorForGroup(String key) => switch (key) {
+    'group:forms' => Colors.blue.shade600,
+    'group:assets' => Colors.orange.shade700,
+    'group:workflows' => Colors.indigo.shade600,
+    'group:discussion' => Colors.purple.shade600,
+    'group:alerts' => Colors.red.shade600,
+    _ => Colors.black,
+  };
+
   static NotificationVisual visualForType(String type) {
     if (type == 'WORKER_UNASSIGNED' || type == 'FORM_UNASSIGNED') {
       return NotificationVisual(
@@ -187,5 +288,12 @@ abstract final class NotificationStyle {
     if (elapsed.inDays < 7) return '${elapsed.inDays}d ago';
     final pattern = use24Hour ? 'MMM d, HH:mm' : 'MMM d, h:mm a';
     return DateFormat(pattern).format(time);
+  }
+
+  static String fullTimestamp(DateTime time, {bool use24Hour = false}) {
+    final pattern = use24Hour
+        ? 'EEEE, MMM d, yyyy • HH:mm'
+        : 'EEEE, MMM d, yyyy • h:mm a';
+    return DateFormat(pattern).format(time.toLocal());
   }
 }

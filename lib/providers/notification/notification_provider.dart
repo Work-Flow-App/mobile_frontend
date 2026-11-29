@@ -1,16 +1,18 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:mobile_frontend/models/notification/worker_notification.dart';
 import 'package:mobile_frontend/models/notification/notification_types.dart';
+import 'package:mobile_frontend/models/notification/worker_notification.dart';
 import 'package:mobile_frontend/services/notification/notification_api.dart';
 
 final workerNotificationsProvider =
-    StateNotifierProvider<WorkerNotificationsNotifier, WorkerNotificationsState>(
-        (ref) => WorkerNotificationsNotifier(ref.read(notificationApiProvider)));
+    StateNotifierProvider<
+      WorkerNotificationsNotifier,
+      WorkerNotificationsState
+    >((ref) => WorkerNotificationsNotifier(ref.read(notificationApiProvider)));
 
 final notificationPreferencesProvider =
     FutureProvider<List<WorkerNotificationPreference>>((ref) async {
-  return ref.read(notificationApiProvider).preferences();
-});
+      return ref.read(notificationApiProvider).preferences();
+    });
 
 class WorkerNotificationsState {
   final List<WorkerNotification> items;
@@ -35,6 +37,9 @@ class WorkerNotificationsState {
     this.error,
   });
 
+  int get highPriorityUnreadCount =>
+      items.where((n) => !n.isRead && n.isHighPriority).length;
+
   WorkerNotificationsState copyWith({
     List<WorkerNotification>? items,
     int? unreadCount,
@@ -48,25 +53,26 @@ class WorkerNotificationsState {
     bool clearCursor = false,
     String? error,
     bool clearError = false,
-  }) =>
-      WorkerNotificationsState(
-        items: items ?? this.items,
-        unreadCount: unreadCount ?? this.unreadCount,
-        loading: loading ?? this.loading,
-        loadingMore: loadingMore ?? this.loadingMore,
-        unreadOnly: unreadOnly ?? this.unreadOnly,
-        typeFilter: clearTypeFilter ? null : (typeFilter ?? this.typeFilter),
-        hasNext: hasNext ?? this.hasNext,
-        cursor: clearCursor ? null : (cursor ?? this.cursor),
-        error: clearError ? null : (error ?? this.error),
-      );
+  }) => WorkerNotificationsState(
+    items: items ?? this.items,
+    unreadCount: unreadCount ?? this.unreadCount,
+    loading: loading ?? this.loading,
+    loadingMore: loadingMore ?? this.loadingMore,
+    unreadOnly: unreadOnly ?? this.unreadOnly,
+    typeFilter: clearTypeFilter ? null : (typeFilter ?? this.typeFilter),
+    hasNext: hasNext ?? this.hasNext,
+    cursor: clearCursor ? null : (cursor ?? this.cursor),
+    error: clearError ? null : (error ?? this.error),
+  );
 }
 
-class WorkerNotificationsNotifier extends StateNotifier<WorkerNotificationsState> {
+class WorkerNotificationsNotifier
+    extends StateNotifier<WorkerNotificationsState> {
   final NotificationApi _api;
   int _revision = 0;
 
-  WorkerNotificationsNotifier(this._api) : super(const WorkerNotificationsState());
+  WorkerNotificationsNotifier(this._api)
+    : super(const WorkerNotificationsState());
 
   /// Reset on account switch/logout; invalidate all in-flight responses.
   void clear() {
@@ -74,9 +80,6 @@ class WorkerNotificationsNotifier extends StateNotifier<WorkerNotificationsState
     state = const WorkerNotificationsState();
   }
 
-  /// The backend supports cursor + unreadOnly, but NOT a type query parameter.
-  /// Walk server cursor pages until we have a useful number of matching items.
-  /// Keep the server cursor so Load more continues looking beyond the first page.
   Future<NotificationPage> _fetchMatching({
     required bool unreadOnly,
     required String? typeFilter,
@@ -88,36 +91,49 @@ class WorkerNotificationsNotifier extends StateNotifier<WorkerNotificationsState
     var pages = 0;
     do {
       final page = await _api.fetch(cursor: nextCursor, unreadOnly: unreadOnly);
-      matches.addAll(page.items.where((item) =>
-          NotificationTypes.matches(item.type, typeFilter)));
+      matches.addAll(
+        page.items.where(
+          (item) => NotificationTypes.matches(item.type, typeFilter),
+        ),
+      );
       nextCursor = page.nextCursor;
       hasNext = page.hasNext && nextCursor != null;
       pages++;
-      // A rare type may be far back in history; avoid unbounded HTTP requests
-      // in one interaction. Load more continues at the *server* cursor.
     } while (typeFilter != null && matches.length < 20 && hasNext && pages < 8);
     return NotificationPage(matches, nextCursor, hasNext);
   }
 
-  Future<void> refresh({bool? unreadOnly, String? typeFilter,
-      bool clearTypeFilter = false}) async {
+  Future<void> refresh({
+    bool? unreadOnly,
+    String? typeFilter,
+    bool clearTypeFilter = false,
+  }) async {
     final revision = ++_revision;
     final onlyUnread = unreadOnly ?? state.unreadOnly;
-    final selectedType = clearTypeFilter ? null : (typeFilter ?? state.typeFilter);
+    final selectedType = clearTypeFilter
+        ? null
+        : (typeFilter ?? state.typeFilter);
+    final filterChanged =
+        onlyUnread != state.unreadOnly || selectedType != state.typeFilter;
+
+    // Keep existing items visible during pull-to-refresh to avoid UI flicker.
     state = state.copyWith(
-      items: const [],
-      loading: true,
+      items: filterChanged ? const [] : state.items,
+      loading: filterChanged || state.items.isEmpty,
       loadingMore: false,
       unreadOnly: onlyUnread,
       typeFilter: selectedType,
       clearTypeFilter: selectedType == null,
-      hasNext: false,
+      hasNext: filterChanged ? false : state.hasNext,
       clearError: true,
       clearCursor: true,
     );
+
     try {
       final page = await _fetchMatching(
-          unreadOnly: onlyUnread, typeFilter: selectedType);
+        unreadOnly: onlyUnread,
+        typeFilter: selectedType,
+      );
       if (!mounted || revision != _revision) return;
       state = state.copyWith(
         items: page.items,
@@ -136,7 +152,10 @@ class WorkerNotificationsNotifier extends StateNotifier<WorkerNotificationsState
   }
 
   Future<void> loadMore() async {
-    if (state.loading || state.loadingMore || !state.hasNext || state.cursor == null) {
+    if (state.loading ||
+        state.loadingMore ||
+        !state.hasNext ||
+        state.cursor == null) {
       return;
     }
     final revision = _revision;
@@ -146,7 +165,10 @@ class WorkerNotificationsNotifier extends StateNotifier<WorkerNotificationsState
     state = state.copyWith(loadingMore: true, clearError: true);
     try {
       final page = await _fetchMatching(
-          cursor: cursor, unreadOnly: onlyUnread, typeFilter: selectedType);
+        cursor: cursor,
+        unreadOnly: onlyUnread,
+        typeFilter: selectedType,
+      );
       if (!mounted || revision != _revision) return;
       final knownIds = state.items.map((item) => item.id).toSet();
       final newItems = page.items.where((item) => !knownIds.contains(item.id));
@@ -173,9 +195,7 @@ class WorkerNotificationsNotifier extends StateNotifier<WorkerNotificationsState
       if (mounted && revision == _revision) {
         state = state.copyWith(unreadCount: count);
       }
-    } catch (_) {
-      // Unread badge can keep its last known value while offline.
-    }
+    } catch (_) {}
   }
 
   Future<void> markRead(int? id) async {
@@ -187,9 +207,14 @@ class WorkerNotificationsNotifier extends StateNotifier<WorkerNotificationsState
     state = state.copyWith(
       items: state.unreadOnly
           ? state.items.where((item) => item.id != id).toList()
-          : state.items.map((item) =>
-              item.id == id ? item.copyWith(isRead: true) : item).toList(),
-      unreadCount: wasUnread ? ((state.unreadCount - 1).clamp(0, 999999) as int) : state.unreadCount,
+          : state.items
+                .map(
+                  (item) => item.id == id ? item.copyWith(isRead: true) : item,
+                )
+                .toList(),
+      unreadCount: wasUnread
+          ? ((state.unreadCount - 1).clamp(0, 999999) as int)
+          : state.unreadCount,
     );
     await refreshCount();
   }
@@ -208,11 +233,11 @@ class WorkerNotificationsNotifier extends StateNotifier<WorkerNotificationsState
     await refreshCount();
   }
 
-  /// Server is canonical. Merge STOMP event immediately, then synchronize count.
   void onRealtime(WorkerNotification item) {
     if (!mounted) return;
     final isKnown = item.id != null && state.items.any((n) => n.id == item.id);
-    if (!isKnown && NotificationTypes.matches(item.type, state.typeFilter) &&
+    if (!isKnown &&
+        NotificationTypes.matches(item.type, state.typeFilter) &&
         (!state.unreadOnly || !item.isRead)) {
       state = state.copyWith(
         items: [item, ...state.items],

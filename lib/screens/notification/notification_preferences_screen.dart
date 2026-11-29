@@ -18,6 +18,14 @@ class NotificationPreferencesScreen extends ConsumerStatefulWidget {
 class _NotificationPreferencesScreenState
     extends ConsumerState<NotificationPreferencesScreen> {
   final Set<String> _saving = {};
+  final Map<String, ({bool push, bool inApp})> _optimistic = {};
+  String? _selectedSectionTitle;
+
+  bool _effectivePush(WorkerNotificationPreference p) =>
+      _optimistic[p.type]?.push ?? p.pushEnabled;
+
+  bool _effectiveInApp(WorkerNotificationPreference p) =>
+      _optimistic[p.type]?.inApp ?? p.inAppEnabled;
 
   Future<void> _save(
     WorkerNotificationPreference preference, {
@@ -26,7 +34,17 @@ class _NotificationPreferencesScreenState
   }) async {
     if (_saving.contains(preference.type)) return;
     HapticFeedback.selectionClick();
-    setState(() => _saving.add(preference.type));
+
+    final prevPush = _effectivePush(preference);
+    final prevInApp = _effectiveInApp(preference);
+    final nextPush = pushEnabled ?? prevPush;
+    final nextInApp = inAppEnabled ?? prevInApp;
+
+    setState(() {
+      _saving.add(preference.type);
+      _optimistic[preference.type] = (push: nextPush, inApp: nextInApp);
+    });
+
     try {
       await ref
           .read(notificationApiProvider)
@@ -35,9 +53,15 @@ class _NotificationPreferencesScreenState
             pushEnabled: pushEnabled,
             inAppEnabled: inAppEnabled,
           );
-      ref.invalidate(notificationPreferencesProvider);
+      await ref.refresh(notificationPreferencesProvider.future);
+      if (mounted) {
+        setState(() => _optimistic.remove(preference.type));
+      }
     } catch (_) {
       if (mounted) {
+        setState(() {
+          _optimistic[preference.type] = (push: prevPush, inApp: prevInApp);
+        });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: const Text(
@@ -60,105 +84,261 @@ class _NotificationPreferencesScreenState
   Widget build(BuildContext context) {
     final settingsAsync = ref.watch(notificationPreferencesProvider);
 
-    return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      body: NestedScrollView(
-        headerSliverBuilder: (context, innerBoxIsScrolled) {
-          return [
-            SliverAppBar(
-              title: const Text(
-                'Notification Settings',
-                style: TextStyle(
-                  color: Colors.black,
-                  fontWeight: FontWeight.bold,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final isTablet = width >= 820;
+        final twoColumnCards = width >= 1120 || (!isTablet && width >= 660);
+
+        final visible =
+            settingsAsync.valueOrNull
+                ?.where((item) => item.type != 'FORCE_LOGOUT')
+                .toList() ??
+            const <WorkerNotificationPreference>[];
+
+        if (!isTablet) {
+          return Scaffold(
+            backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+            body: NestedScrollView(
+              headerSliverBuilder: (context, innerBoxIsScrolled) => [
+                SliverAppBar(
+                  title: const Text(
+                    'Notification Settings',
+                    style: TextStyle(
+                      color: Colors.black,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  floating: true,
+                  snap: true,
+                  pinned: false,
+                  backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+                  foregroundColor: Colors.black,
+                  elevation: innerBoxIsScrolled ? 1.5 : 0,
+                  shadowColor: Colors.black.withOpacity(0.25),
+                  actions: const [
+                    Padding(
+                      padding: EdgeInsets.only(right: 16),
+                      child: AppBranding(
+                        color: Colors.black,
+                        size: 22,
+                        fontSize: 17,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+              body: RefreshIndicator.adaptive(
+                color: Colors.black,
+                onRefresh: () async =>
+                    ref.refresh(notificationPreferencesProvider.future),
+                child: ListView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 40),
+                  children: [
+                    _buildHeroBanner(visible, wide: false),
+                    const SizedBox(height: 12),
+                    ..._buildBodyWidgets(
+                      settingsAsync,
+                      twoColumns: twoColumnCards,
+                    ),
+                  ],
                 ),
               ),
-              floating: true,
-              snap: true,
-              pinned: false,
-              backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-              foregroundColor: Colors.black,
-              elevation: innerBoxIsScrolled ? 2 : 0,
-              shadowColor: Colors.black.withOpacity(0.3),
-              actions: const [
-                Padding(
-                  padding: EdgeInsets.only(right: 16.0),
-                  child: AppBranding(
+            ),
+          );
+        }
+
+        // Tablet / Large Screen 2-Pane Settings Layout
+        return Scaffold(
+          backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+          appBar: AppBar(
+            backgroundColor: Colors.white,
+            foregroundColor: Colors.black,
+            surfaceTintColor: Colors.transparent,
+            elevation: 0,
+            bottom: PreferredSize(
+              preferredSize: const Size.fromHeight(1),
+              child: Divider(height: 1, color: Colors.grey.shade200),
+            ),
+            title: const Text(
+              'Notification Settings',
+              style: TextStyle(
+                color: Colors.black,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            actions: const [
+              Padding(
+                padding: EdgeInsets.only(right: 20),
+                child: AppBranding(color: Colors.black, size: 22, fontSize: 17),
+              ),
+            ],
+          ),
+          body: SafeArea(
+            top: false,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(
+                  width: 300,
+                  color: Colors.white,
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(20),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _buildHeroBanner(visible, wide: true),
+                        const SizedBox(height: 22),
+                        Padding(
+                          padding: const EdgeInsets.only(left: 4, bottom: 8),
+                          child: Text(
+                            'SECTIONS',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.grey.shade500,
+                              letterSpacing: 1.1,
+                            ),
+                          ),
+                        ),
+                        _buildSectionNavTile(
+                          title: 'All categories',
+                          icon: Icons.tune_rounded,
+                          accent: Colors.black,
+                          selected: _selectedSectionTitle == null,
+                          onTap: () =>
+                              setState(() => _selectedSectionTitle = null),
+                        ),
+                        ..._sections.map(
+                          (s) => _buildSectionNavTile(
+                            title: s.title,
+                            icon: s.icon,
+                            accent: s.accentColor,
+                            selected: _selectedSectionTitle == s.title,
+                            onTap: () => setState(
+                              () => _selectedSectionTitle =
+                                  _selectedSectionTitle == s.title
+                                  ? null
+                                  : s.title,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 20),
+                        _buildInfoNote(),
+                      ],
+                    ),
+                  ),
+                ),
+                VerticalDivider(width: 1, color: Colors.grey.shade200),
+                Expanded(
+                  child: RefreshIndicator.adaptive(
                     color: Colors.black,
-                    size: 24,
-                    fontSize: 18,
+                    onRefresh: () async =>
+                        ref.refresh(notificationPreferencesProvider.future),
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 960),
+                        child: ListView(
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          padding: const EdgeInsets.fromLTRB(28, 12, 28, 44),
+                          children: _buildBodyWidgets(
+                            settingsAsync,
+                            twoColumns: twoColumnCards,
+                            includeFooterNote: false,
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               ],
             ),
-          ];
-        },
-        body: LayoutBuilder(
-          builder: (context, constraints) {
-            final twoColumns = constraints.maxWidth >= 760;
-            final visible =
-                settingsAsync.valueOrNull
-                    ?.where((item) => item.type != 'FORCE_LOGOUT')
-                    .toList() ??
-                const <WorkerNotificationPreference>[];
+          ),
+        );
+      },
+    );
+  }
 
-            return Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 1080),
-                child: RefreshIndicator.adaptive(
-                  color: Colors.black,
-                  onRefresh: () async =>
-                      ref.refresh(notificationPreferencesProvider.future),
-                  child: ListView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    padding: EdgeInsets.fromLTRB(
-                      twoColumns ? 24 : 16,
-                      12,
-                      twoColumns ? 24 : 16,
-                      40,
+  Widget _buildSectionNavTile({
+    required String title,
+    required IconData icon,
+    required Color accent,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Material(
+        color: selected ? Colors.black : Colors.transparent,
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          onTap: () {
+            HapticFeedback.selectionClick();
+            onTap();
+          },
+          borderRadius: BorderRadius.circular(12),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: Row(
+              children: [
+                Icon(icon, size: 18, color: selected ? Colors.white : accent),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                      color: selected ? Colors.white : Colors.grey.shade800,
                     ),
-                    children: [
-                      _buildHeroBanner(visible, twoColumns),
-                      const SizedBox(height: 12),
-                      ...settingsAsync.when(
-                        loading: () => const <Widget>[
-                          SizedBox(
-                            height: 220,
-                            child: Center(
-                              child: CircularProgressIndicator.adaptive(
-                                valueColor: AlwaysStoppedAnimation<Color>(
-                                  Colors.black,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                        error: (_, __) => <Widget>[_buildErrorCard()],
-                        data: (settings) =>
-                            _buildSections(settings, twoColumns),
-                      ),
-                    ],
                   ),
                 ),
-              ),
-            );
-          },
+              ],
+            ),
+          ),
         ),
       ),
     );
   }
 
+  List<Widget> _buildBodyWidgets(
+    AsyncValue<List<WorkerNotificationPreference>> settingsAsync, {
+    required bool twoColumns,
+    bool includeFooterNote = true,
+  }) {
+    return settingsAsync.when(
+      skipLoadingOnRefresh: true,
+      loading: () => const <Widget>[
+        SizedBox(
+          height: 220,
+          child: Center(
+            child: CircularProgressIndicator.adaptive(
+              valueColor: AlwaysStoppedAnimation<Color>(Colors.black),
+            ),
+          ),
+        ),
+      ],
+      error: (_, __) => <Widget>[_buildErrorCard()],
+      data: (settings) => _buildSections(
+        settings,
+        twoColumns,
+        includeFooterNote: includeFooterNote,
+      ),
+    );
+  }
+
   Widget _buildHeroBanner(
-    List<WorkerNotificationPreference> visible,
-    bool wide,
-  ) {
-    final pushCount = visible.where((e) => e.pushEnabled).length;
-    final inAppCount = visible.where((e) => e.inAppEnabled).length;
+    List<WorkerNotificationPreference> visible, {
+    required bool wide,
+  }) {
+    final pushCount = visible.where(_effectivePush).length;
+    final inAppCount = visible.where(_effectiveInApp).length;
     final total = visible.length;
 
     return Container(
       width: double.infinity,
-      padding: EdgeInsets.all(wide ? 24 : 20),
+      padding: EdgeInsets.all(wide ? 20 : 18),
       decoration: NotificationStyle.heroDecoration(),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -166,19 +346,19 @@ class _NotificationPreferencesScreenState
           Row(
             children: [
               Container(
-                width: 46,
-                height: 46,
+                width: 44,
+                height: 44,
                 decoration: BoxDecoration(
                   color: Colors.white.withOpacity(0.12),
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(13),
                 ),
                 child: const Icon(
                   Icons.tune_rounded,
                   color: Colors.white,
-                  size: 22,
+                  size: 21,
                 ),
               ),
-              const SizedBox(width: 14),
+              const SizedBox(width: 12),
               const Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -187,16 +367,16 @@ class _NotificationPreferencesScreenState
                       'Delivery Preferences',
                       style: TextStyle(
                         color: Colors.white,
-                        fontSize: 18,
+                        fontSize: 17,
                         fontWeight: FontWeight.bold,
                       ),
                     ),
-                    SizedBox(height: 4),
+                    SizedBox(height: 3),
                     Text(
-                      'Choose how push alerts and in-app updates reach you.',
+                      'Control push alerts and in-app updates.',
                       style: TextStyle(
                         color: Colors.white70,
-                        fontSize: 13,
+                        fontSize: 12.5,
                         height: 1.35,
                       ),
                     ),
@@ -206,22 +386,55 @@ class _NotificationPreferencesScreenState
             ],
           ),
           if (total > 0) ...[
-            const SizedBox(height: 18),
+            const SizedBox(height: 16),
             Wrap(
-              spacing: 10,
+              spacing: 8,
               runSpacing: 8,
               children: [
                 _HeroStatChip(
                   icon: Icons.phone_iphone_rounded,
-                  label: 'Push active: $pushCount / $total',
+                  label: 'Push: $pushCount / $total',
                 ),
                 _HeroStatChip(
                   icon: Icons.notifications_active_outlined,
-                  label: 'In-app active: $inAppCount / $total',
+                  label: 'In-app: $inAppCount / $total',
                 ),
               ],
             ),
           ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildInfoNote() {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: NotificationStyle.surfaceTint,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.grey.shade200),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            Icons.info_outline_rounded,
+            color: Colors.grey.shade600,
+            size: 17,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'Device Push sends alerts even when closed (requires OS permission). '
+              'In-App Updates keep your inbox updated while signed in.',
+              style: TextStyle(
+                color: Colors.grey.shade700,
+                fontSize: 12,
+                height: 1.45,
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -278,8 +491,9 @@ class _NotificationPreferencesScreenState
 
   List<Widget> _buildSections(
     List<WorkerNotificationPreference> settings,
-    bool twoColumns,
-  ) {
+    bool twoColumns, {
+    required bool includeFooterNote,
+  }) {
     final visible = settings
         .where((item) => item.type != 'FORCE_LOGOUT')
         .toList();
@@ -290,14 +504,18 @@ class _NotificationPreferencesScreenState
       final items = visible
           .where((item) => section.types.contains(item.type))
           .toList();
-      if (items.isEmpty) continue;
       used.addAll(items.map((item) => item.type));
+      if (items.isEmpty) continue;
+      if (_selectedSectionTitle != null &&
+          _selectedSectionTitle != section.title) {
+        continue;
+      }
       content.add(_buildSectionHeader(section));
       content.addAll(_buildCardGrid(items, section.accentColor, twoColumns));
     }
 
     final others = visible.where((item) => !used.contains(item.type)).toList();
-    if (others.isNotEmpty) {
+    if (others.isNotEmpty && _selectedSectionTitle == null) {
       final otherSection = _PreferenceSection(
         'Other updates',
         'Additional activity from your workspace.',
@@ -327,47 +545,21 @@ class _NotificationPreferencesScreenState
       );
     }
 
-    content.add(
-      Container(
-        margin: const EdgeInsets.only(top: 20),
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: Colors.grey.shade100,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: Colors.grey.shade200),
+    if (includeFooterNote) {
+      content.add(
+        Padding(
+          padding: const EdgeInsets.only(top: 16),
+          child: _buildInfoNote(),
         ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(
-              Icons.info_outline_rounded,
-              color: Colors.grey.shade600,
-              size: 18,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                'Device Push: Alerts sent directly to your device, even when the app is closed.\n\n'
-                'In-App Updates: Notifications available within the app.\n\n'
-                'Both require you to be logged in. Device Push also requires notification permissions.',
-                style: TextStyle(
-                  color: Colors.grey.shade700,
-                  fontSize: 12.5,
-                  height: 1.5,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
+      );
+    }
 
     return content;
   }
 
   Widget _buildSectionHeader(_PreferenceSection section) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(2, 22, 2, 12),
+      padding: const EdgeInsets.fromLTRB(2, 18, 2, 12),
       child: Row(
         children: [
           Container(
@@ -375,10 +567,10 @@ class _NotificationPreferencesScreenState
             height: 38,
             decoration: BoxDecoration(
               color: section.bgColor,
-              shape: BoxShape.circle,
+              borderRadius: BorderRadius.circular(12),
               border: Border.all(
                 color: section.accentColor.withOpacity(0.2),
-                width: 1.5,
+                width: 1.2,
               ),
             ),
             child: Icon(section.icon, color: section.accentColor, size: 19),
@@ -393,7 +585,7 @@ class _NotificationPreferencesScreenState
                   style: TextStyle(
                     color: Colors.grey.shade900,
                     fontSize: 16,
-                    fontWeight: FontWeight.bold,
+                    fontWeight: FontWeight.w800,
                     letterSpacing: -0.2,
                   ),
                 ),
@@ -453,7 +645,9 @@ class _NotificationPreferencesScreenState
     Color accentColor,
   ) {
     final saving = _saving.contains(item.type);
-    final anyEnabled = item.pushEnabled || item.inAppEnabled;
+    final pushVal = _effectivePush(item);
+    final inAppVal = _effectiveInApp(item);
+    final anyEnabled = pushVal || inAppVal;
 
     return Container(
       clipBehavior: Clip.antiAlias,
@@ -520,7 +714,7 @@ class _NotificationPreferencesScreenState
                 _buildToggleRow(
                   icon: Icons.phone_iphone_rounded,
                   label: 'Device push',
-                  value: item.pushEnabled,
+                  value: pushVal,
                   enabled: !saving,
                   activeColor: accentColor,
                   onChanged: (value) => _save(item, pushEnabled: value),
@@ -529,7 +723,7 @@ class _NotificationPreferencesScreenState
                 _buildToggleRow(
                   icon: Icons.notifications_active_outlined,
                   label: 'In-app updates',
-                  value: item.inAppEnabled,
+                  value: inAppVal,
                   enabled: !saving,
                   activeColor: accentColor,
                   onChanged: (value) => _save(item, inAppEnabled: value),
@@ -550,29 +744,63 @@ class _NotificationPreferencesScreenState
     required Color activeColor,
     required ValueChanged<bool> onChanged,
   }) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2),
-      child: Row(
-        children: [
-          Icon(icon, color: Colors.grey.shade600, size: 18),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              label,
-              style: const TextStyle(
-                color: Colors.black87,
-                fontSize: 13.5,
-                fontWeight: FontWeight.w600,
+    return InkWell(
+      onTap: enabled ? () => onChanged(!value) : null,
+      borderRadius: BorderRadius.circular(10),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Row(
+          children: [
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              width: 30,
+              height: 30,
+              decoration: BoxDecoration(
+                color: value
+                    ? activeColor.withOpacity(0.12)
+                    : Colors.grey.shade100,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Icon(
+                icon,
+                color: value ? activeColor : Colors.grey.shade500,
+                size: 16,
               ),
             ),
-          ),
-          Switch.adaptive(
-            value: value,
-            activeColor: activeColor,
-            onChanged: enabled ? onChanged : null,
-            materialTapTargetSize: MaterialTapTargetSize.padded,
-          ),
-        ],
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                label,
+                style: TextStyle(
+                  color: value ? Colors.black87 : Colors.grey.shade600,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            Switch.adaptive(
+              value: value,
+              onChanged: enabled ? onChanged : null,
+              thumbColor: WidgetStateProperty.resolveWith((states) {
+                if (states.contains(WidgetState.disabled)) {
+                  return Colors.grey.shade100;
+                }
+                return Colors.white;
+              }),
+              trackColor: WidgetStateProperty.resolveWith((states) {
+                if (states.contains(WidgetState.selected)) {
+                  return states.contains(WidgetState.disabled)
+                      ? activeColor.withOpacity(0.45)
+                      : activeColor;
+                }
+                return const Color(0xFFE5E7EB);
+              }),
+              trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
+              trackOutlineWidth: WidgetStateProperty.all(0),
+              materialTapTargetSize: MaterialTapTargetSize.padded,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -633,7 +861,7 @@ class _HeroStatChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
         color: Colors.white.withOpacity(0.12),
         borderRadius: BorderRadius.circular(20),
@@ -642,13 +870,13 @@ class _HeroStatChip extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, color: Colors.white70, size: 14),
+          Icon(icon, color: Colors.white70, size: 13.5),
           const SizedBox(width: 6),
           Text(
             label,
             style: const TextStyle(
               color: Colors.white,
-              fontSize: 12,
+              fontSize: 11.5,
               fontWeight: FontWeight.w600,
             ),
           ),

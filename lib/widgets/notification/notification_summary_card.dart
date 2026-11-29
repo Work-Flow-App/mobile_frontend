@@ -4,6 +4,7 @@ import 'package:mobile_frontend/widgets/notification/notification_style.dart';
 class NotificationSummaryCard extends StatelessWidget {
   final int unreadCount;
   final int loadedCount;
+  final int highPriorityCount;
   final bool vertical;
   final bool markingAll;
   final VoidCallback onMarkAllRead;
@@ -15,6 +16,7 @@ class NotificationSummaryCard extends StatelessWidget {
     required this.loadedCount,
     required this.onMarkAllRead,
     required this.onOpenPreferences,
+    this.highPriorityCount = 0,
     this.vertical = false,
     this.markingAll = false,
   });
@@ -24,7 +26,7 @@ class NotificationSummaryCard extends StatelessWidget {
     return Container(
       width: double.infinity,
       decoration: NotificationStyle.heroDecoration(),
-      padding: EdgeInsets.all(vertical ? 24 : 20),
+      padding: EdgeInsets.all(vertical ? 20 : 18),
       child: vertical ? _buildTabletRail() : _buildMobileBanner(),
     );
   }
@@ -34,8 +36,8 @@ class NotificationSummaryCard extends StatelessWidget {
     return Row(
       children: [
         Container(
-          width: 48,
-          height: 48,
+          width: 46,
+          height: 46,
           decoration: BoxDecoration(
             color: Colors.white.withOpacity(0.12),
             borderRadius: BorderRadius.circular(14),
@@ -46,7 +48,7 @@ class NotificationSummaryCard extends StatelessWidget {
                 ? Icons.mark_email_read_outlined
                 : Icons.notifications_active_rounded,
             color: allCaughtUp ? Colors.greenAccent : Colors.white,
-            size: 24,
+            size: 22,
           ),
         ),
         const SizedBox(width: 14),
@@ -63,22 +65,28 @@ class NotificationSummaryCard extends StatelessWidget {
                       shape: BoxShape.circle,
                       color: allCaughtUp
                           ? Colors.greenAccent
-                          : Colors.orangeAccent,
+                          : (highPriorityCount > 0
+                                ? Colors.redAccent
+                                : Colors.orangeAccent),
                     ),
                   ),
                   const SizedBox(width: 6),
                   Text(
-                    allCaughtUp ? 'ALL CAUGHT UP' : 'UNREAD ACTIVITY',
+                    allCaughtUp
+                        ? 'ALL CAUGHT UP'
+                        : (highPriorityCount > 0
+                              ? '$highPriorityCount PRIORITY ALERT${highPriorityCount == 1 ? '' : 'S'}'
+                              : 'UNREAD ACTIVITY'),
                     style: const TextStyle(
                       color: Colors.white70,
-                      fontSize: 11,
+                      fontSize: 10.5,
                       fontWeight: FontWeight.w700,
-                      letterSpacing: 1.0,
+                      letterSpacing: 0.9,
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 5),
+              const SizedBox(height: 4),
               Text(
                 allCaughtUp
                     ? 'No unread updates right now'
@@ -126,18 +134,18 @@ class NotificationSummaryCard extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Container(
-              width: 48,
-              height: 48,
+              width: 42,
+              height: 42,
               decoration: BoxDecoration(
                 color: Colors.white.withOpacity(0.12),
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(12),
               ),
               child: Icon(
                 allCaughtUp
                     ? Icons.mark_email_read_outlined
                     : Icons.notifications_active_rounded,
                 color: allCaughtUp ? Colors.greenAccent : Colors.white,
-                size: 24,
+                size: 21,
               ),
             ),
             Container(
@@ -156,7 +164,9 @@ class NotificationSummaryCard extends StatelessWidget {
                       shape: BoxShape.circle,
                       color: allCaughtUp
                           ? Colors.greenAccent
-                          : Colors.orangeAccent,
+                          : (highPriorityCount > 0
+                                ? Colors.redAccent
+                                : Colors.orangeAccent),
                     ),
                   ),
                   const SizedBox(width: 6),
@@ -173,12 +183,12 @@ class NotificationSummaryCard extends StatelessWidget {
             ),
           ],
         ),
-        const SizedBox(height: 24),
+        const SizedBox(height: 18),
         const Text(
           'Inbox Overview',
-          style: TextStyle(color: Colors.white70, fontSize: 14),
+          style: TextStyle(color: Colors.white70, fontSize: 12.5),
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 4),
         Row(
           crossAxisAlignment: CrossAxisAlignment.baseline,
           textBaseline: TextBaseline.alphabetic,
@@ -187,30 +197,37 @@ class NotificationSummaryCard extends StatelessWidget {
               '$unreadCount',
               style: const TextStyle(
                 color: Colors.white,
-                fontSize: 40,
-                fontWeight: FontWeight.bold,
+                fontSize: 36,
+                fontWeight: FontWeight.w800,
                 height: 1,
+                letterSpacing: -1,
               ),
             ),
             const SizedBox(width: 8),
             Text(
-              unreadCount == 1 ? 'unread' : 'unread',
-              style: const TextStyle(color: Colors.white70, fontSize: 14),
+              unreadCount == 1 ? 'unread alert' : 'unread alerts',
+              style: const TextStyle(color: Colors.white70, fontSize: 13),
             ),
           ],
         ),
-        const SizedBox(height: 8),
-        Text(
-          'Real-time updates for your tasks, forms, assets, and mentions.',
-          style: TextStyle(
-            color: Colors.white.withOpacity(0.72),
-            fontSize: 13,
-            height: 1.45,
-          ),
+        const SizedBox(height: 14),
+        // Compact inline metrics row
+        Row(
+          children: [
+            Expanded(
+              child: _MiniMetric(label: 'Loaded', value: '$loadedCount'),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: _MiniMetric(
+                label: 'Priority',
+                value: '$highPriorityCount',
+                highlight: highPriorityCount > 0,
+              ),
+            ),
+          ],
         ),
-        const SizedBox(height: 20),
-        Divider(color: Colors.white.withOpacity(0.16), height: 1),
-        const SizedBox(height: 18),
+        const SizedBox(height: 16),
         if (!allCaughtUp) ...[
           SizedBox(
             width: double.infinity,
@@ -221,28 +238,28 @@ class NotificationSummaryCard extends StatelessWidget {
                 foregroundColor: Colors.black,
                 disabledBackgroundColor: Colors.white54,
                 elevation: 0,
-                minimumSize: const Size(double.infinity, 44),
+                minimumSize: const Size(double.infinity, 42),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12),
                 ),
               ),
               icon: markingAll
                   ? const SizedBox(
-                      width: 16,
-                      height: 16,
+                      width: 15,
+                      height: 15,
                       child: CircularProgressIndicator(
                         strokeWidth: 2,
                         color: Colors.black,
                       ),
                     )
-                  : const Icon(Icons.done_all_rounded, size: 18),
+                  : const Icon(Icons.done_all_rounded, size: 17),
               label: const Text(
-                'Mark all as read',
-                style: TextStyle(fontWeight: FontWeight.bold),
+                'Mark all read',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
               ),
             ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
         ],
         SizedBox(
           width: double.infinity,
@@ -250,20 +267,67 @@ class NotificationSummaryCard extends StatelessWidget {
             onPressed: onOpenPreferences,
             style: OutlinedButton.styleFrom(
               foregroundColor: Colors.white,
-              side: BorderSide(color: Colors.white.withOpacity(0.28)),
-              minimumSize: const Size(double.infinity, 44),
+              side: BorderSide(color: Colors.white.withOpacity(0.24)),
+              minimumSize: const Size(double.infinity, 40),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(12),
               ),
             ),
-            icon: const Icon(Icons.tune_rounded, size: 18),
+            icon: const Icon(Icons.tune_rounded, size: 16),
             label: const Text(
-              'Notification settings',
-              style: TextStyle(fontWeight: FontWeight.w600),
+              'Preferences',
+              style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
             ),
           ),
         ),
       ],
+    );
+  }
+}
+
+class _MiniMetric extends StatelessWidget {
+  final String label;
+  final String value;
+  final bool highlight;
+
+  const _MiniMetric({
+    required this.label,
+    required this.value,
+    this.highlight = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: highlight
+            ? Colors.redAccent.withOpacity(0.22)
+            : Colors.white.withOpacity(0.08),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: highlight
+              ? Colors.redAccent.withOpacity(0.4)
+              : Colors.white.withOpacity(0.08),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            value,
+            style: TextStyle(
+              color: highlight ? Colors.red.shade200 : Colors.white,
+              fontSize: 15,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          Text(
+            label,
+            style: const TextStyle(color: Colors.white60, fontSize: 11),
+          ),
+        ],
+      ),
     );
   }
 }

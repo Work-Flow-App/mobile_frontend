@@ -129,21 +129,51 @@ class AuthNotifier extends StateNotifier<AuthState> {
   Future<void> logout({bool unregisterDevice = true}) async {
     if (_isLoggingOut) return;
     _isLoggingOut = true;
+
     try {
-      // Manual logout: unregister while JWT is valid. When a session is
-      // server-revoked, clear locally without waiting for a doomed API call.
-      await ref.read(notificationRuntimeProvider).deactivate(
-        unregister: unregisterDevice,
-      );
-    } catch (_) {
-      // Local session clearance must happen even without network access.
+      // 1. Deactivate notifications and unregister FCM token.
+      try {
+        await ref
+            .read(notificationRuntimeProvider)
+            .deactivate(unregister: unregisterDevice);
+      } catch (_) {
+        // Continue logout even if notification cleanup fails.
+      }
+
+      // 2. Revoke the backend refresh token on manual logout.
+      if (unregisterDevice) {
+        try {
+          final accessToken = await _storage.getAccessToken();
+          final refreshToken = await _storage.getRefreshToken();
+
+          if (accessToken != null &&
+              accessToken.isNotEmpty &&
+              refreshToken != null &&
+              refreshToken.isNotEmpty) {
+            await _authService.logout(
+              accessToken: accessToken,
+              refreshToken: refreshToken,
+            );
+          }
+        } catch (_) {
+          // Backend logout may fail when offline or expired.
+          // Local logout must still continue.
+        }
+      }
+    } finally {
+      try {
+        // 3. Clear locally stored credentials.
+        await _storage.clearAll();
+
+        // 4. Clear cached user data.
+        _clearJobCache();
+
+        // 5. Reset authentication state.
+        state = const AuthState(status: AuthStatus.unauthenticated);
+      } finally {
+        _isLoggingOut = false;
+      }
     }
-    await _storage.clearAll();
-
-    _clearJobCache();
-
-    state = const AuthState(status: AuthStatus.unauthenticated);
-    _isLoggingOut = false;
   }
 
   void _clearJobCache() {

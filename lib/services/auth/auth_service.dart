@@ -68,4 +68,30 @@ class AuthService {
       errorMessage: "",
     );
   }
+
+  Future<void> logout({
+    required String accessToken,
+    required String refreshToken,
+  }) async {
+    final logoutDio = Dio(
+      BaseOptions(
+        baseUrl: _dio.options.baseUrl,
+        connectTimeout: const Duration(seconds: 5),
+        receiveTimeout: const Duration(seconds: 5),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $accessToken',
+        },
+      ),
+    );
+
+    try {
+      await logoutDio.post(
+        '/auth/logout',
+        data: {'refreshToken': refreshToken},
+      );
+    } finally {
+      logoutDio.close();
+    }
+  }
 }

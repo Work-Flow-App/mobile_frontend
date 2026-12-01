@@ -364,39 +364,63 @@ class NotificationRuntime {
     _registerCurrentDevice(_generation);
   }
 
-  Future<void> deactivate({bool unregister = false}) async {
+  Future<void> deactivate({
+    bool unregister = false,
+    Future<void> Function(String token)? unregisterWith,
+  }) async {
     final wasActive = _active;
+
     _active = false;
     ++_generation;
+
     _stomp?.deactivate();
     _stomp = null;
+
     _pendingOpen = null;
     _lastOpenKey = null;
+    _lastOpenTime = null;
+
     _ref.read(workerNotificationsProvider.notifier).clear();
-    if (unregister) await _registrationInFlight;
+
+    // Wait for ongoing token registration to finish.
+    await _registrationInFlight;
+
     final storage = _ref.read(storageServiceProvider);
+
     final oldToken =
         _registeredToken ?? (unregister ? await storage.getPushToken() : null);
+
     _registeredToken = null;
+
+    // Unregister the outgoing user's FCM token.
     if (unregister && oldToken != null) {
       try {
-        await _api.unregisterDevice(oldToken);
+        if (unregisterWith != null) {
+          await unregisterWith(oldToken);
+        } else {
+          await _api.unregisterDevice(oldToken);
+        }
+
         await storage.deletePushToken();
       } catch (e) {
-        debugPrint('Could not unregister FCM token: $e');
+        debugPrint('Could not unregister FCM token');
       }
     }
+
+    // Remove existing local notifications.
     if (_localReady) {
       try {
         await _local.cancelAll();
       } catch (_) {}
     }
+
+    // Delete Firebase token.
     if (wasActive && Firebase.apps.isNotEmpty && !kIsWeb) {
       try {
         await FirebaseMessaging.instance.deleteToken();
         await storage.deletePushToken();
-      } catch (e) {
-        debugPrint('Could not delete local FCM token: $e');
+      } catch (_) {
+        debugPrint('Could not delete local FCM token');
       }
     }
   }

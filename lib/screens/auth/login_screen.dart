@@ -199,6 +199,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                                       ),
                               ),
                             ),
+                            if (!isLoading &&
+                                authState.errorMessage?.startsWith('Session could not be verified.') == true)
+                              TextButton(
+                                onPressed: () => ref.read(authNotifierProvider.notifier).checkAuthStatus(),
+                                child: const Text('Retry previous session'),
+                              ),
                             const SizedBox(height: 20),
                           ],
                         ),

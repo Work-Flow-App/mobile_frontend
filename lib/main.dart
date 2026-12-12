@@ -6,8 +6,6 @@ import 'app.dart';
 
 @pragma('vm:entry-point')
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
-  // System notification payloads are rendered by Android/iOS automatically.
-  // Do not call UI/navigation here: this runs in a background isolate on Android.
   if (Firebase.apps.isEmpty) {
     await Firebase.initializeApp();
   }
@@ -18,11 +16,9 @@ Future<void> main() async {
 
   try {
     await Firebase.initializeApp();
-
     FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
-  } catch (error, stackTrace) {
-    debugPrint('Firebase initialization failed: $error');
-    debugPrintStack(stackTrace: stackTrace);
+  } catch (_) {
+    debugPrint('Firebase initialization failed');
   }
 
   runApp(const ProviderScope(child: MyApp()));

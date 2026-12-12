@@ -1,8 +1,9 @@
 import 'package:mobile_frontend/models/notification/notification_types.dart';
 
-/// Backend notification contracts (NotificationResponse and FCM data payload).
+/// Canonical authenticated REST notification only.
 class WorkerNotification {
   final int? id;
+  final String? eventRef;
   final String type;
   final String title;
   final String message;
@@ -14,6 +15,7 @@ class WorkerNotification {
 
   const WorkerNotification({
     required this.id,
+    this.eventRef,
     required this.type,
     required this.title,
     required this.message,
@@ -28,6 +30,7 @@ class WorkerNotification {
     final metadata = json['metadata'];
     return WorkerNotification(
       id: _parseInt(json['id']),
+      eventRef: json['eventRef'] as String?,
       type: (json['type'] ?? '').toString(),
       title: (json['title'] ?? 'Notification').toString(),
       message: (json['message'] ?? '').toString(),
@@ -42,57 +45,40 @@ class WorkerNotification {
     );
   }
 
-  /// FCM sends ID/type/targetUrl/priority plus flattened metadata.
-  /// The visible title/body live in the FCM notification portion.
-  factory WorkerNotification.fromPush(
-    Map<String, dynamic> data, {
-    String? title,
-    String? body,
-  }) {
-    final metadata = Map<String, dynamic>.from(data);
-    for (final key in ['notificationId', 'type', 'targetUrl', 'priority']) {
-      metadata.remove(key);
-    }
-    return WorkerNotification(
-      id: _parseInt(data['notificationId']),
-      type: data['type']?.toString() ?? '',
-      title: title ?? 'New notification',
-      message: body ?? '',
-      targetUrl: data['targetUrl']?.toString(),
-      priority: data['priority']?.toString() ?? 'MEDIUM',
-      metadata: metadata,
-      isRead: false,
-      createdAt: DateTime.now(),
-    );
+  // Read IDs from explicit metadata first, then from known worker URL paths.
+  // Uri.path supports absolute URLs and query strings without ever navigating
+  // to the backend URL itself.
+  int? _targetId(RegExp pattern) {
+    final uri = Uri.tryParse(targetUrl ?? '');
+    final match = uri == null ? null : pattern.firstMatch(uri.path);
+    return match == null ? null : _parseInt(match.group(1));
   }
 
-  int? get submissionId {
-    final fromMetadata = _parseInt(metadata['submissionId']);
-    if (fromMetadata != null) return fromMetadata;
-    final match = RegExp(r'^/worker/forms/(\d+)(?:/|\?|$)').firstMatch(targetUrl ?? '');
-    return match == null ? null : int.tryParse(match.group(1)!);
-  }
+  int? get submissionId =>
+      _parseInt(metadata['submissionId']) ??
+      _parseInt(metadata['formSubmissionId']) ??
+      _targetId(RegExp(r'^/worker/forms/(\d+)(?:/|$)'));
 
-  int? get assetId {
-    final fromMetadata = _parseInt(metadata['assetId']);
-    if (fromMetadata != null) return fromMetadata;
-    final match = RegExp(r'^/worker/assets/(\d+)(?:/|\?|$)').firstMatch(targetUrl ?? '');
-    return match == null ? null : int.tryParse(match.group(1)!);
-  }
+  int? get assetId =>
+      _parseInt(metadata['assetId']) ??
+      _targetId(RegExp(r'^/worker/assets/(\d+)(?:/|$)'));
 
-  int? get assignmentId => _parseInt(metadata['assignmentId']);
+  int? get assignmentId =>
+      _parseInt(metadata['assignmentId']) ??
+      _parseInt(metadata['assetAssignmentId']) ??
+      _targetId(RegExp(r'^/worker/assets/assignments/(\d+)(?:/|$)'));
+
   int? get jobWorkflowId => _parseInt(metadata['jobWorkflowId']);
   String? get newStatus => metadata['newStatus']?.toString();
 
   bool get isUnassignment => NotificationTypes.isUnassignment(type);
+  bool get isInformational => isUnassignment || type == 'ASSET_RETURNED';
   bool get isFormNotification => NotificationTypes.isForm(type);
 
-  int? get stepId {
-    final value = _parseInt(metadata['stepId']);
-    if (value != null) return value;
-    final match = RegExp(r'^/worker/steps/(\d+)(?:/|\?|$)').firstMatch(targetUrl ?? '');
-    return match == null ? null : int.tryParse(match.group(1)!);
-  }
+  int? get stepId =>
+      _parseInt(metadata['stepId']) ??
+      _parseInt(metadata['jobWorkflowStepId']) ??
+      _targetId(RegExp(r'^/worker/(?:steps|job-workflow-steps)/(\d+)(?:/|$)'));
 
   bool get isAssetNotification => NotificationTypes.isAsset(type);
 
@@ -100,6 +86,7 @@ class WorkerNotification {
 
   WorkerNotification copyWith({bool? isRead}) => WorkerNotification(
         id: id,
+        eventRef: eventRef,
         type: type,
         title: title,
         message: message,

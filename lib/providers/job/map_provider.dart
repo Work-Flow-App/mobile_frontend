@@ -1,3 +1,4 @@
+import 'package:mobile_frontend/services/auth/session_guard.dart';
 import 'dart:io' show Platform; // NEW: Required for Platform check
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,7 +9,7 @@ import 'package:mobile_frontend/models/job/job_model.dart';
 import 'package:mobile_frontend/providers/job/job_provider.dart';
 
 // 1. Manages a Set of statuses for multi-selection. If empty, all are shown.
-final mapStatusFilterProvider = StateProvider<Set<StepStatus>>((ref) => {});
+final mapStatusFilterProvider = StateProvider<Set<StepStatus>>((ref) { ref.watch(accountEpochProvider); return {}; });
 
 // --- UPDATED: Platform-aware directions launcher ---
 Future<void> _launchDirections(
@@ -51,8 +52,9 @@ Future<void> _launchDirections(
 }
 
 // 2. Generates the markers based on assigned steps and active filters.
-final mapMarkersProvider = FutureProvider<Set<Marker>>((ref) async {
-  final jobsAsync = ref.watch(assignedStepsFutureProvider);
+final mapMarkersProvider = FutureProvider.family<Set<Marker>, int>((ref, epoch) async {
+  requireAccountEpoch(ref, epoch);
+  final jobsAsync = ref.watch(assignedStepsFutureProvider(epoch));
   final activeFilters = ref.watch(mapStatusFilterProvider);
 
   final Set<Marker> markers = {};
@@ -64,7 +66,9 @@ final mapMarkersProvider = FutureProvider<Set<Marker>>((ref) async {
     return activeFilters.contains(job.step.status);
   }).toList();
 
+  final guard = ref.read(sessionGuardProvider);
   for (var job in filteredJobs) {
+    if (!guard.isCurrent(epoch)) return <Marker>{};
     if (job.jobAddress == null) continue;
 
     LatLng? position;
@@ -85,6 +89,7 @@ final mapMarkersProvider = FutureProvider<Set<Marker>>((ref) async {
       debugPrint("Geocoding failed, falling back to exact coords.");
     }
 
+    if (!guard.isCurrent(epoch)) return <Marker>{};
     if (position == null &&
         job.jobAddress!.latitude != null &&
         job.jobAddress!.longitude != null) {

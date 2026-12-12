@@ -1,3 +1,4 @@
+import 'package:mobile_frontend/services/auth/session_guard.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -23,6 +24,12 @@ class WorkLogsSheet extends ConsumerStatefulWidget {
 }
 
 class _WorkLogsSheetState extends ConsumerState<WorkLogsSheet> {
+  late final SessionGuard _guard = ref.read(sessionGuardProvider);
+  late final SessionSnapshot? _session = _guard.snapshot;
+  bool get _current => mounted && _session != null && _guard.matches(_session!);
+  @override
+  void initState() { super.initState(); _session; }
+
   bool _isAddingLog = false;
   bool _use24HourFormat = false;
   bool _isSubmitting =
@@ -102,7 +109,7 @@ class _WorkLogsSheetState extends ConsumerState<WorkLogsSheet> {
 
   Future<void> _submitLog() async {
     // <-- CHANGED: Abort immediately if already submitting to prevent double tap
-    if (!_canSave || _isSubmitting) return;
+    if (!_current || !_canSave || _isSubmitting) return;
 
     setState(() {
       _isSubmitting = true; // Lock the button
@@ -119,7 +126,8 @@ class _WorkLogsSheetState extends ConsumerState<WorkLogsSheet> {
             description: _descriptionController.text.trim(),
           );
 
-      ref.refresh(stepWorkLogsProvider(widget.step.id).future);
+      if (!_current) return;
+      ref.refresh(stepWorkLogsProvider((ref.read(accountEpochProvider), widget.step.id)).future);
 
       setState(() {
         _isAddingLog = false;
@@ -130,7 +138,7 @@ class _WorkLogsSheetState extends ConsumerState<WorkLogsSheet> {
         _isSubmitting = false; // Unlock state
       });
 
-      if (mounted) {
+      if (_current) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text("Work log added successfully!"),
@@ -139,7 +147,7 @@ class _WorkLogsSheetState extends ConsumerState<WorkLogsSheet> {
         );
       }
     } catch (e) {
-      if (mounted) {
+      if (_current) {
         setState(() {
           _isSubmitting =
               false; // <-- CHANGED: Unlock if an error occurs so they can try again
@@ -153,11 +161,12 @@ class _WorkLogsSheetState extends ConsumerState<WorkLogsSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final logsAsync = ref.watch(stepWorkLogsProvider(widget.step.id));
+    if (!_current) return const SizedBox.shrink();
+    final logsAsync = ref.watch(stepWorkLogsProvider((ref.read(accountEpochProvider), widget.step.id)));
 
     return RefreshIndicator(
       onRefresh: () async {
-        return ref.refresh(stepWorkLogsProvider(widget.step.id).future);
+        return ref.refresh(stepWorkLogsProvider((ref.read(accountEpochProvider), widget.step.id)).future);
       },
       child: Container(
         color: Colors.grey[50],

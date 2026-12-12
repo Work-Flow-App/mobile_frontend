@@ -1,7 +1,9 @@
+import 'package:mobile_frontend/services/auth/session_guard.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_frontend/providers/asset/asset_provider.dart';
 import 'package:mobile_frontend/models/asset/asset_model.dart';
+import 'package:mobile_frontend/models/notification/asset_notification_args.dart';
 import 'package:mobile_frontend/widgets/asset/asset_card.dart';
 import 'package:mobile_frontend/widgets/app_branding.dart';
 
@@ -15,13 +17,9 @@ class AssignedAssetsScreen extends ConsumerWidget {
     this.focusAssetId,
   });
 
-  bool _isFocused(AssetAssignment asset) =>
-      (focusAssignmentId != null && asset.assignmentId == focusAssignmentId) ||
-      (focusAssetId != null && asset.assetId == focusAssetId);
-
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final assetsAsync = ref.watch(assignedAssetsProvider);
+    final assetsAsync = ref.watch(assignedAssetsProvider(ref.read(accountEpochProvider)));
 
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
@@ -67,30 +65,38 @@ class AssignedAssetsScreen extends ConsumerWidget {
                 const SizedBox(height: 16),
                 Text("Error loading assets: $error"),
                 TextButton(
-                  onPressed: () => ref.refresh(assignedAssetsProvider),
+                  onPressed: () => ref.refresh(assignedAssetsProvider(ref.read(accountEpochProvider))),
                   child: const Text("Retry"),
                 ),
               ],
             ),
           ),
           data: (assets) {
-            // Put the refreshed asset referenced by the notification first.
-            final sorted = List<AssetAssignment>.of(assets);
-            if (focusAssignmentId != null || focusAssetId != null) {
-              sorted.sort((a, b) =>
-                  (_isFocused(b) ? 1 : 0) - (_isFocused(a) ? 1 : 0));
-            }
-            if (assets.isEmpty) {
-              return const Center(
+            // The dashboard still shows every asset. A notification shows
+            // only the exact current assignment, using the existing card UI.
+            final hasFocus = focusAssignmentId != null || focusAssetId != null;
+            final focused = hasFocus
+                ? AssetNotificationArgs(
+                    assignmentId: focusAssignmentId,
+                    assetId: focusAssetId,
+                  ).resolve(assets)
+                : null;
+            final visibleAssets = hasFocus
+                ? <AssetAssignment>[if (focused != null) focused]
+                : assets;
+            if (visibleAssets.isEmpty) {
+              return Center(
                 child: Text(
-                  "You have no assigned assets.",
-                  style: TextStyle(color: Colors.grey, fontSize: 16),
+                  hasFocus
+                      ? "This asset is no longer assigned or available to you."
+                      : "You have no assigned assets.",
+                  style: const TextStyle(color: Colors.grey, fontSize: 16),
                 ),
               );
             }
 
             return RefreshIndicator(
-              onRefresh: () async => ref.refresh(assignedAssetsProvider.future),
+              onRefresh: () async => ref.refresh(assignedAssetsProvider(ref.read(accountEpochProvider)).future),
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final isTablet = constraints.maxWidth > 650;
@@ -105,19 +111,19 @@ class AssignedAssetsScreen extends ConsumerWidget {
                         // INCREASED: Gave the card more vertical room for SLA & Notes
                         mainAxisExtent: 620,
                       ),
-                      itemCount: sorted.length,
+                      itemCount: visibleAssets.length,
                       itemBuilder: (context, index) =>
                           // PASSING isGrid: true
-                          AssetCard(asset: sorted[index], isGrid: true),
+                          AssetCard(asset: visibleAssets[index], isGrid: true),
                     );
                   } else {
                     return ListView.builder(
                       padding: const EdgeInsets.all(16),
                       physics: const AlwaysScrollableScrollPhysics(),
-                      itemCount: sorted.length,
+                      itemCount: visibleAssets.length,
                       itemBuilder: (context, index) =>
                           // PASSING isGrid: false
-                          AssetCard(asset: sorted[index], isGrid: false),
+                          AssetCard(asset: visibleAssets[index], isGrid: false),
                     );
                   }
                 },

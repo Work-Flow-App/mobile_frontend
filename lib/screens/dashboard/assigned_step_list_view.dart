@@ -1,3 +1,4 @@
+import 'package:mobile_frontend/services/auth/session_guard.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -16,13 +17,13 @@ class AssignedStepListView extends ConsumerWidget {
 
     if (filteredSteps.isEmpty) {
       // Check if it's loading or actually empty
-      final asyncValue = ref.watch(assignedStepsFutureProvider);
+      final asyncValue = ref.watch(assignedStepsFutureProvider(ref.read(accountEpochProvider)));
       return asyncValue.when(
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (err, _) => Center(child: Text("Error: $err")),
         data: (data) => RefreshIndicator(
           onRefresh: () async =>
-              ref.refresh(assignedStepsFutureProvider.future),
+              ref.refresh(assignedStepsFutureProvider(ref.read(accountEpochProvider)).future),
           child: CustomScrollView(
             physics: const AlwaysScrollableScrollPhysics(),
             slivers: [
@@ -38,7 +39,7 @@ class AssignedStepListView extends ConsumerWidget {
     return RefreshIndicator(
       onRefresh: () async {
         // This forces Riverpod to re-fetch the data from the API
-        return await ref.refresh(assignedStepsFutureProvider.future);
+        return await ref.refresh(assignedStepsFutureProvider(ref.read(accountEpochProvider)).future);
       },
       child: ListView.builder(
         // Add physics to ensure the list is always scrollable (needed for pull-to-refresh to work even if the list is short)

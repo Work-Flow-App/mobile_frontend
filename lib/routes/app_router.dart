@@ -1,3 +1,4 @@
+import 'package:mobile_frontend/services/auth/session_guard.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -19,8 +20,8 @@ import 'package:mobile_frontend/screens/notification/notification_center_screen.
 import 'package:mobile_frontend/screens/notification/notification_preferences_screen.dart';
 
 final routerProvider = Provider<GoRouter>((ref) {
-  // Keep a single router instance across auth changes. Recreating it causes
-  // dropped push-navigation events and clears the page stack.
+  // A new router on every auth generation prevents reuse of private routes.
+  ref.watch(accountEpochProvider);
   final authRefresh = AuthStateListenable(ref.read(authNotifierProvider.notifier));
   ref.onDispose(authRefresh.dispose);
 
@@ -28,7 +29,7 @@ final routerProvider = Provider<GoRouter>((ref) {
     initialLocation: '/dashboard',
     // This listener triggers a refresh whenever AuthState changes
     refreshListenable: authRefresh,
-    debugLogDiagnostics: true, // Helps debug redirects in console
+    debugLogDiagnostics: false,
 
     redirect: (context, state) {
       final authState = ref.read(authNotifierProvider);
@@ -52,9 +53,7 @@ final routerProvider = Provider<GoRouter>((ref) {
       if (isLoggedIn && state.uri.path.startsWith('/admin')) {
         if (userRole != 'ADMIN') {
           // Redirect unauthorized workers back to dashboard
-          debugPrint(
-            "RBAC Blocked: $userRole tried to access ${state.uri.path}",
-          );
+
           return '/dashboard';
         }
       }

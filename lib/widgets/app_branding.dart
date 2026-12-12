@@ -23,7 +23,7 @@ class AppBranding extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-/*         if (showText) ...[
+        /*         if (showText) ...[
           Text(
             "Floow",
             style: TextStyle(

@@ -1,3 +1,4 @@
+import 'package:mobile_frontend/services/auth/session_guard.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -10,7 +11,7 @@ class AssignedFormsScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final formsAsync = ref.watch(assignedFormsProvider);
+    final formsAsync = ref.watch(assignedFormsProvider(ref.read(accountEpochProvider)));
 
     return Scaffold(
       backgroundColor: const Color(0xFFF8FAFC),
@@ -84,7 +85,7 @@ class AssignedFormsScreen extends ConsumerWidget {
             }
 
             return RefreshIndicator(
-              onRefresh: () async => ref.refresh(assignedFormsProvider.future),
+              onRefresh: () async => ref.refresh(assignedFormsProvider(ref.read(accountEpochProvider)).future),
               child: ListView.separated(
                 padding: const EdgeInsets.all(16),
                 itemCount: forms.length,

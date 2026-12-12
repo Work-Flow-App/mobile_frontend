@@ -1,3 +1,6 @@
+import 'package:mobile_frontend/services/auth/session_guard.dart';
+import 'package:mobile_frontend/services/job/job_service.dart';
+import 'package:mobile_frontend/models/auth/auth_model.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_frontend/models/job/job_model.dart';
 import 'package:mobile_frontend/models/job/timeline_model.dart';
@@ -22,24 +25,34 @@ class StepDetailState {
 class StepDetailController extends StateNotifier<StepDetailState> {
   final Ref ref;
 
-  StepDetailController(this.ref, JobData initialData)
+  final SessionGuard _guard;
+  final SessionSnapshot? _session;
+  final JobService _service;
+  bool get _current => mounted && _session != null && _guard.matches(_session!);
+  void _require() { if (!_current) throw const InvalidSession(); }
+  StepDetailController(this.ref, JobData initialData, this._guard, this._session, this._service)
     : super(StepDetailState(isLoading: false, jobData: initialData));
 
   Future<void> refreshTimeline() {
-    return ref.refresh(stepTimelineProvider(state.jobData.step.id).future);
+    _require();
+    return ref.refresh(stepTimelineProvider((_session!.generation, state.jobData.step.id)).future);
   }
 
   Future<void> refreshWorkLogs() {
-    return ref.refresh(stepWorkLogsProvider(state.jobData.step.id).future);
+    _require();
+    return ref.refresh(stepWorkLogsProvider((_session!.generation, state.jobData.step.id)).future);
   }
 
   Future<void> refreshStepData() async {
+    _require();
     state = state.copyWith(isLoading: true);
     try {
       final stepId = state.jobData.step.id;
       // Re-fetch the assigned wrapper instead of keeping a stale JobData.
       // This preserves fresh SLA fields, start times, assets and jobRef.
-      final assigned = await ref.refresh(assignedStepsFutureProvider.future);
+      _require();
+      final assigned = await ref.refresh(assignedStepsFutureProvider(_session!.generation).future);
+      _require();
       final current = assigned.where((job) => job.step.id == stepId);
       if (current.isEmpty) {
         throw StateError('This step is no longer assigned to you.');
@@ -47,7 +60,7 @@ class StepDetailController extends StateNotifier<StepDetailState> {
       state = state.copyWith(jobData: current.first);
       await Future.wait([refreshTimeline(), refreshWorkLogs()]);
     } finally {
-      state = state.copyWith(isLoading: false);
+      if (_current) state = state.copyWith(isLoading: false);
     }
   }
 
@@ -57,10 +70,10 @@ class StepDetailController extends StateNotifier<StepDetailState> {
     required String timeOut,
     required String description,
   }) async {
+    _require();
     state = state.copyWith(isLoading: true);
     try {
-      await ref
-          .read(jobServiceProvider)
+      await _service
           .addWorkLog(
             stepId: state.jobData.step.id,
             visitDate: visitDate,
@@ -68,22 +81,26 @@ class StepDetailController extends StateNotifier<StepDetailState> {
             timeOut: timeOut,
             description: description,
           );
+      _require();
       await refreshWorkLogs();
     } catch (e) {
       rethrow;
     } finally {
-      state = state.copyWith(isLoading: false);
+      if (_current) state = state.copyWith(isLoading: false);
     }
   }
 
   Future<void> _applyAndReload(Future<void> Function(int stepId) action) async {
-    if (state.isLoading) return;
+    if (!_current || state.isLoading) return;
+    _require();
     state = state.copyWith(isLoading: true);
     try {
       // After updating, fetch the real server status; never build a partial
       // JobStep that accidentally drops startedAt, SLA or assignment fields.
       await action(state.jobData.step.id);
-      final assigned = await ref.refresh(assignedStepsFutureProvider.future);
+      _require();
+      final assigned = await ref.refresh(assignedStepsFutureProvider(_session!.generation).future);
+      _require();
       final stepId = state.jobData.step.id;
       final fresh = assigned.where((job) => job.step.id == stepId);
       if (fresh.isEmpty) {
@@ -92,29 +109,30 @@ class StepDetailController extends StateNotifier<StepDetailState> {
       state = state.copyWith(jobData: fresh.first);
       await refreshTimeline();
     } finally {
-      state = state.copyWith(isLoading: false);
+      if (_current) state = state.copyWith(isLoading: false);
     }
   }
 
   Future<void> startStep() =>
-      _applyAndReload(ref.read(jobServiceProvider).startStep);
+      _applyAndReload(_service.startStep);
 
   Future<void> completeStep() =>
-      _applyAndReload(ref.read(jobServiceProvider).completeStep);
+      _applyAndReload(_service.completeStep);
 
   Future<void> markOngoing() =>
-      _applyAndReload(ref.read(jobServiceProvider).markStepOngoing);
+      _applyAndReload(_service.markStepOngoing);
 
   Future<void> completeOngoing() =>
-      _applyAndReload(ref.read(jobServiceProvider).completeOngoingStep);
+      _applyAndReload(_service.completeOngoingStep);
 
   Future<void> addComment(String text, StepDiscussionType type) async {
+    _require();
     if (text.trim().isEmpty) return;
     try {
-      await ref
-          .read(jobServiceProvider)
+      await _service
           .addComment(state.jobData.step.id, text.trim(), type);
-      refreshTimeline();
+      _require();
+      await refreshTimeline();
     } catch (e) {
       rethrow;
     }
@@ -125,16 +143,17 @@ class StepDetailController extends StateNotifier<StepDetailState> {
     StepDiscussionType type,
     String? description,
   ) async {
+    _require();
     state = state.copyWith(isLoading: true);
     try {
-      await ref
-          .read(jobServiceProvider)
+      await _service
           .addAttachment(state.jobData.step.id, path, type, description);
-      refreshTimeline();
+      _require();
+      await refreshTimeline();
     } catch (e) {
       rethrow;
     } finally {
-      state = state.copyWith(isLoading: false);
+      if (_current) state = state.copyWith(isLoading: false);
     }
   }
 }
@@ -145,5 +164,6 @@ final stepDetailControllerProvider = StateNotifierProvider.family
       ref,
       jobData,
     ) {
-      return StepDetailController(ref, jobData);
+      final guard = ref.read(sessionGuardProvider);
+      return StepDetailController(ref, jobData, guard, guard.snapshot, ref.read(jobServiceProvider));
     });

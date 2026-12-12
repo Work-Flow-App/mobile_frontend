@@ -1,3 +1,4 @@
+import 'package:mobile_frontend/services/auth/session_guard.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_frontend/models/job/job_model.dart';
 import 'package:mobile_frontend/services/job/job_service.dart';
@@ -7,32 +8,37 @@ import 'package:mobile_frontend/models/job/work_log_model.dart';
 // Inject Dio into JobService
 final jobServiceProvider = Provider((ref) {
   final dio = ref.watch(dioProvider);
-  return JobService(dio);
+  return JobService(dio, int.tryParse(ref.read(sessionGuardProvider).snapshot?.userId ?? '') ?? 0);
 });
 
-final assignedStepsFutureProvider = FutureProvider<List<JobData>>((ref) async {
+final assignedStepsFutureProvider = FutureProvider.family<List<JobData>, int>((ref, epoch) async {
+  requireAccountEpoch(ref, epoch);
   return ref.watch(jobServiceProvider).getAssignedSteps();
 });
 
 // Provider to fetch timeline for a specific step
-final stepTimelineProvider = FutureProvider.family<List<dynamic>, int>((
+final stepTimelineProvider = FutureProvider.family<List<dynamic>, (int, int)>((
   ref,
-  stepId,
+  key,
 ) async {
+  requireAccountEpoch(ref, key.$1);
+  final stepId = key.$2;
   return ref.watch(jobServiceProvider).getStepTimeline(stepId);
 });
 
-final stepWorkLogsProvider = FutureProvider.family<WorkLogResponse, int>((
+final stepWorkLogsProvider = FutureProvider.family<WorkLogResponse, (int, int)>((
   ref,
-  stepId,
+  key,
 ) async {
+  requireAccountEpoch(ref, key.$1);
+  final stepId = key.$2;
   return ref.watch(jobServiceProvider).getWorkLogs(stepId);
 });
 
-final stepStatusFilterProvider = StateProvider<StepStatus?>((ref) => null);
+final stepStatusFilterProvider = StateProvider<StepStatus?>((ref) { ref.watch(accountEpochProvider); return null; });
 
 final filteredStepsProvider = Provider<List<JobData>>((ref) {
-  final stepsAsync = ref.watch(assignedStepsFutureProvider);
+  final stepsAsync = ref.watch(assignedStepsFutureProvider(ref.watch(accountEpochProvider)));
   final filter = ref.watch(stepStatusFilterProvider);
 
   return stepsAsync.when(
@@ -67,4 +73,4 @@ final filteredStepsProvider = Provider<List<JobData>>((ref) {
 });
 
 // Used for Tablet view selection
-final selectedStepIdProvider = StateProvider<int?>((ref) => null);
+final selectedStepIdProvider = StateProvider<int?>((ref) { ref.watch(accountEpochProvider); return null; });

@@ -1,3 +1,5 @@
+import 'package:mobile_frontend/services/notification/notification_api.dart';
+import 'package:mobile_frontend/services/auth/session_guard.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -26,6 +28,10 @@ class NotificationCenterScreen extends ConsumerStatefulWidget {
 
 class _NotificationCenterScreenState
     extends ConsumerState<NotificationCenterScreen> {
+  late final SessionGuard _guard = ref.read(sessionGuardProvider);
+  late final SessionSnapshot? _session = _guard.snapshot;
+  bool get _current => mounted && _session != null && _guard.matches(_session!);
+
   bool _markingAll = false;
   String? _openingKey;
   final Set<int> _workingSteps = {};
@@ -37,28 +43,30 @@ class _NotificationCenterScreenState
   @override
   void initState() {
     super.initState();
+    _session;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!_current) return;
       final notifier = ref.read(workerNotificationsProvider.notifier);
       notifier.refresh();
       notifier.refreshCount();
-      ref.invalidate(assignedStepsFutureProvider);
+      ref.invalidate(assignedStepsFutureProvider(ref.read(accountEpochProvider)));
     });
   }
 
   Future<void> _refresh() async {
+    if (!_current) return;
     final notifier = ref.read(workerNotificationsProvider.notifier);
     await Future.wait([
       notifier.refresh(),
       notifier.refreshCount(),
       ref
-          .refresh(assignedStepsFutureProvider.future)
+          .refresh(assignedStepsFutureProvider(ref.read(accountEpochProvider)).future)
           .catchError((_) => <JobData>[]),
     ]);
   }
 
   void _notify(String text, {bool error = false}) {
-    if (!mounted) return;
+    if (!_current) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(text),
@@ -70,11 +78,11 @@ class _NotificationCenterScreenState
   }
 
   Future<void> _markAllRead() async {
-    if (_markingAll) return;
+    if (!_current || _markingAll) return;
     setState(() => _markingAll = true);
     try {
       await ref.read(workerNotificationsProvider.notifier).markAllRead();
-      if (mounted && _selectedNotification != null) {
+      if (_current && _selectedNotification != null) {
         setState(() {
           _selectedNotification = _selectedNotification!.copyWith(isRead: true);
         });
@@ -83,16 +91,16 @@ class _NotificationCenterScreenState
     } catch (_) {
       _notify('Could not mark all as read', error: true);
     } finally {
-      if (mounted) setState(() => _markingAll = false);
+      if (_current) setState(() => _markingAll = false);
     }
   }
 
   Future<void> _markOneRead(WorkerNotification item) async {
-    if (item.isRead || item.id == null) return;
+    if (!_current || item.isRead || item.id == null) return;
     try {
       HapticFeedback.lightImpact();
       await ref.read(workerNotificationsProvider.notifier).markRead(item.id);
-      if (mounted &&
+      if (_current &&
           _selectedNotification != null &&
           _keyOf(_selectedNotification!) == _keyOf(item)) {
         setState(() {
@@ -105,7 +113,7 @@ class _NotificationCenterScreenState
   }
 
   Future<void> _open(WorkerNotification notification) async {
-    if (_openingKey != null) return;
+    if (!_current || _openingKey != null) return;
     final key = _keyOf(notification);
     setState(() => _openingKey = key);
     try {
@@ -113,14 +121,9 @@ class _NotificationCenterScreenState
         router: GoRouter.of(context),
         notification: notification,
         ref: ref,
+        expectedSession: _session,
       );
-      if (!mounted) return;
-      if (_selectedNotification != null &&
-          _keyOf(_selectedNotification!) == key) {
-        setState(() {
-          _selectedNotification = notification.copyWith(isRead: true);
-        });
-      }
+      if (!_current) return;
       switch (result) {
         case NotificationOpenResult.opened:
           break;
@@ -143,12 +146,12 @@ class _NotificationCenterScreenState
           break;
       }
     } finally {
-      if (mounted) setState(() => _openingKey = null);
+      if (_current) setState(() => _openingKey = null);
     }
   }
 
   Future<void> _quickStart(JobData job, WorkerNotification notification) async {
-    if (_workingSteps.contains(job.step.id)) return;
+    if (!_current || _workingSteps.contains(job.step.id)) return;
     final isStart = job.step.status == StepStatus.NOT_STARTED;
     final approved = await NotificationStyle.showAdaptiveConfirmDialog(
       context: context,
@@ -158,12 +161,16 @@ class _NotificationCenterScreenState
           : 'Are you sure you want to mark "${job.step.name}" as ongoing?',
       confirmLabel: isStart ? 'Start Step' : 'Mark Ongoing',
     );
-    if (approved != true || !mounted) return;
+    if (approved != true || !_current) return;
 
     setState(() => _workingSteps.add(job.step.id));
     try {
+      if (notification.id == null) return;
+      final owned = await ref.read(notificationApiProvider).fetchById(notification.id!);
+      if (!_current || owned.isInformational || owned.stepId != job.step.id) return;
       final service = ref.read(jobServiceProvider);
       final currentSteps = await service.getAssignedSteps();
+      if (!_current) return;
       final matches = currentSteps.where((data) => data.step.id == job.step.id);
       if (matches.isEmpty) {
         _notify('This step is no longer assigned to you.', error: true);
@@ -182,15 +189,15 @@ class _NotificationCenterScreenState
         );
         return;
       }
-      await _markOneRead(notification);
+      if (_current) await _markOneRead(notification);
     } catch (_) {
       _notify(
         'Could not update this task. Its status or assignment may have changed.',
         error: true,
       );
     } finally {
-      ref.invalidate(assignedStepsFutureProvider);
-      if (mounted) setState(() => _workingSteps.remove(job.step.id));
+      if (_current) ref.invalidate(assignedStepsFutureProvider(_session!.generation));
+      if (_current) setState(() => _workingSteps.remove(job.step.id));
     }
   }
 
@@ -227,9 +234,10 @@ class _NotificationCenterScreenState
 
   @override
   Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
     final state = ref.watch(workerNotificationsProvider);
     final assigned =
-        ref.watch(assignedStepsFutureProvider).valueOrNull ?? <JobData>[];
+        ref.watch(assignedStepsFutureProvider(ref.read(accountEpochProvider))).valueOrNull ?? <JobData>[];
 
     return LayoutBuilder(
       builder: (context, constraints) {

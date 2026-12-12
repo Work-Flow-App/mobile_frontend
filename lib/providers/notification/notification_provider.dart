@@ -1,3 +1,4 @@
+import 'package:mobile_frontend/services/auth/session_guard.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_frontend/models/notification/notification_types.dart';
 import 'package:mobile_frontend/models/notification/worker_notification.dart';
@@ -7,11 +8,16 @@ final workerNotificationsProvider =
     StateNotifierProvider<
       WorkerNotificationsNotifier,
       WorkerNotificationsState
-    >((ref) => WorkerNotificationsNotifier(ref.read(notificationApiProvider)));
+    >((ref) {
+      ref.watch(accountEpochProvider);
+      final guard = ref.read(sessionGuardProvider);
+      return WorkerNotificationsNotifier(ref.watch(notificationApiProvider), guard, guard.snapshot);
+    });
 
 final notificationPreferencesProvider =
-    FutureProvider<List<WorkerNotificationPreference>>((ref) async {
-      return ref.read(notificationApiProvider).preferences();
+    FutureProvider.family<List<WorkerNotificationPreference>, int>((ref, epoch) async {
+      requireAccountEpoch(ref, epoch);
+      return ref.watch(notificationApiProvider).preferences();
     });
 
 class WorkerNotificationsState {
@@ -69,14 +75,20 @@ class WorkerNotificationsState {
 class WorkerNotificationsNotifier
     extends StateNotifier<WorkerNotificationsState> {
   final NotificationApi _api;
+  final SessionGuard _guard;
+  final SessionSnapshot? _session;
+  bool get _current => mounted && _session != null && _guard.matches(_session!);
   int _revision = 0;
+  int _countRevision = 0;
 
-  WorkerNotificationsNotifier(this._api)
+  WorkerNotificationsNotifier(this._api, this._guard, this._session)
     : super(const WorkerNotificationsState());
 
   /// Reset on account switch/logout; invalidate all in-flight responses.
   void clear() {
+    if (!mounted) return;
     _revision++;
+    _countRevision++;
     state = const WorkerNotificationsState();
   }
 
@@ -90,7 +102,9 @@ class WorkerNotificationsNotifier
     var hasNext = true;
     var pages = 0;
     do {
+      if (!_current) throw StateError('Inactive session');
       final page = await _api.fetch(cursor: nextCursor, unreadOnly: unreadOnly);
+      if (!_current) throw StateError('Inactive session');
       matches.addAll(
         page.items.where(
           (item) => NotificationTypes.matches(item.type, typeFilter),
@@ -108,6 +122,7 @@ class WorkerNotificationsNotifier
     String? typeFilter,
     bool clearTypeFilter = false,
   }) async {
+    if (!_current) return;
     final revision = ++_revision;
     final onlyUnread = unreadOnly ?? state.unreadOnly;
     final selectedType = clearTypeFilter
@@ -134,7 +149,7 @@ class WorkerNotificationsNotifier
         unreadOnly: onlyUnread,
         typeFilter: selectedType,
       );
-      if (!mounted || revision != _revision) return;
+      if (!_current || revision != _revision) return;
       state = state.copyWith(
         items: page.items,
         cursor: page.nextCursor,
@@ -143,7 +158,7 @@ class WorkerNotificationsNotifier
         loading: false,
       );
     } catch (_) {
-      if (!mounted || revision != _revision) return;
+      if (!_current || revision != _revision) return;
       state = state.copyWith(
         loading: false,
         error: 'Could not load notifications. Pull down to retry.',
@@ -152,7 +167,7 @@ class WorkerNotificationsNotifier
   }
 
   Future<void> loadMore() async {
-    if (state.loading ||
+    if (!_current || state.loading ||
         state.loadingMore ||
         !state.hasNext ||
         state.cursor == null) {
@@ -169,7 +184,7 @@ class WorkerNotificationsNotifier
         unreadOnly: onlyUnread,
         typeFilter: selectedType,
       );
-      if (!mounted || revision != _revision) return;
+      if (!_current || revision != _revision) return;
       final knownIds = state.items.map((item) => item.id).toSet();
       final newItems = page.items.where((item) => !knownIds.contains(item.id));
       state = state.copyWith(
@@ -180,7 +195,7 @@ class WorkerNotificationsNotifier
         loadingMore: false,
       );
     } catch (_) {
-      if (!mounted || revision != _revision) return;
+      if (!_current || revision != _revision) return;
       state = state.copyWith(
         loadingMore: false,
         error: 'Could not load more notifications.',
@@ -189,21 +204,25 @@ class WorkerNotificationsNotifier
   }
 
   Future<void> refreshCount() async {
-    final revision = _revision;
+    if (!_current) return;
+    final countRevision = ++_countRevision;
     try {
       final count = await _api.unreadCount();
-      if (mounted && revision == _revision) {
+      if (_current && countRevision == _countRevision) {
         state = state.copyWith(unreadCount: count);
       }
     } catch (_) {}
   }
 
-  Future<void> markRead(int? id) async {
-    if (id == null) return;
+  Future<void> markRead(int? id, {bool Function()? stillValid}) async {
+    if (!_current || id == null || !(stillValid?.call() ?? true)) return;
     final revision = _revision;
+    await _api.fetchById(id);
+    if (!_current || !(stillValid?.call() ?? true)) return;
     await _api.markRead(id);
-    if (!mounted || revision != _revision) return;
-    final wasUnread = state.items.any((item) => item.id == id && !item.isRead);
+    _countRevision++;
+    if (!_current) return;
+    if (revision != _revision) { await refreshCount(); return; }
     state = state.copyWith(
       items: state.unreadOnly
           ? state.items.where((item) => item.id != id).toList()
@@ -212,17 +231,17 @@ class WorkerNotificationsNotifier
                   (item) => item.id == id ? item.copyWith(isRead: true) : item,
                 )
                 .toList(),
-      unreadCount: wasUnread
-          ? ((state.unreadCount - 1).clamp(0, 999999) as int)
-          : state.unreadCount,
     );
     await refreshCount();
   }
 
   Future<void> markAllRead() async {
+    if (!_current) return;
     final revision = _revision;
     await _api.markAllRead();
-    if (!mounted || revision != _revision) return;
+    _countRevision++;
+    if (!_current) return;
+    if (revision != _revision) { await refreshCount(); return; }
     state = state.copyWith(
       unreadCount: 0,
       items: state.unreadOnly
@@ -234,16 +253,8 @@ class WorkerNotificationsNotifier
   }
 
   void onRealtime(WorkerNotification item) {
-    if (!mounted) return;
-    final isKnown = item.id != null && state.items.any((n) => n.id == item.id);
-    if (!isKnown &&
-        NotificationTypes.matches(item.type, state.typeFilter) &&
-        (!state.unreadOnly || !item.isRead)) {
-      state = state.copyWith(
-        items: [item, ...state.items],
-        unreadCount: state.unreadCount + (item.isRead ? 0 : 1),
-      );
-    }
+    if (!_current) return;
+    refresh();
     refreshCount();
   }
 }

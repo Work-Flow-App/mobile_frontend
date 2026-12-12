@@ -17,9 +17,8 @@ Future<void> main() async {
   try {
     await Firebase.initializeApp();
     FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
-  } catch (error, stackTrace) {
-    debugPrint('Firebase initialization failed: $error');
-    debugPrintStack(stackTrace: stackTrace);
+  } catch (_) {
+    debugPrint('Firebase initialization failed');
   }
 
   runApp(const ProviderScope(child: MyApp()));

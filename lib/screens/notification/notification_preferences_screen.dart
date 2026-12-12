@@ -1,3 +1,4 @@
+import 'package:mobile_frontend/services/auth/session_guard.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -17,6 +18,12 @@ class NotificationPreferencesScreen extends ConsumerStatefulWidget {
 
 class _NotificationPreferencesScreenState
     extends ConsumerState<NotificationPreferencesScreen> {
+  late final SessionGuard _guard = ref.read(sessionGuardProvider);
+  late final SessionSnapshot? _session = _guard.snapshot;
+  bool get _current => mounted && _session != null && _guard.matches(_session!);
+  @override
+  void initState() { super.initState(); _session; }
+
   final Set<String> _saving = {};
   final Map<String, ({bool push, bool inApp})> _optimistic = {};
   String? _selectedSectionTitle;
@@ -32,7 +39,7 @@ class _NotificationPreferencesScreenState
     bool? pushEnabled,
     bool? inAppEnabled,
   }) async {
-    if (_saving.contains(preference.type)) return;
+    if (!_current || _saving.contains(preference.type)) return;
     HapticFeedback.selectionClick();
 
     final prevPush = _effectivePush(preference);
@@ -53,12 +60,13 @@ class _NotificationPreferencesScreenState
             pushEnabled: pushEnabled,
             inAppEnabled: inAppEnabled,
           );
-      await ref.refresh(notificationPreferencesProvider.future);
-      if (mounted) {
+      if (!_current) return;
+      await ref.refresh(notificationPreferencesProvider(_session!.generation).future);
+      if (_current) {
         setState(() => _optimistic.remove(preference.type));
       }
     } catch (_) {
-      if (mounted) {
+      if (_current) {
         setState(() {
           _optimistic[preference.type] = (push: prevPush, inApp: prevInApp);
         });
@@ -76,13 +84,14 @@ class _NotificationPreferencesScreenState
         );
       }
     } finally {
-      if (mounted) setState(() => _saving.remove(preference.type));
+      if (_current) setState(() => _saving.remove(preference.type));
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final settingsAsync = ref.watch(notificationPreferencesProvider);
+    if (!_current) return const SizedBox.shrink();
+    final settingsAsync = ref.watch(notificationPreferencesProvider(ref.read(accountEpochProvider)));
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -131,7 +140,7 @@ class _NotificationPreferencesScreenState
               body: RefreshIndicator.adaptive(
                 color: Colors.black,
                 onRefresh: () async =>
-                    ref.refresh(notificationPreferencesProvider.future),
+                    ref.refresh(notificationPreferencesProvider(ref.read(accountEpochProvider)).future),
                 child: ListView(
                   physics: const AlwaysScrollableScrollPhysics(),
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 40),
@@ -235,7 +244,7 @@ class _NotificationPreferencesScreenState
                   child: RefreshIndicator.adaptive(
                     color: Colors.black,
                     onRefresh: () async =>
-                        ref.refresh(notificationPreferencesProvider.future),
+                        ref.refresh(notificationPreferencesProvider(ref.read(accountEpochProvider)).future),
                     child: Center(
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 960),
@@ -477,7 +486,7 @@ class _NotificationPreferencesScreenState
           const SizedBox(height: 18),
           ElevatedButton.icon(
             style: NotificationStyle.primaryButton,
-            onPressed: () => ref.invalidate(notificationPreferencesProvider),
+            onPressed: () => ref.invalidate(notificationPreferencesProvider(ref.read(accountEpochProvider))),
             icon: const Icon(Icons.refresh_rounded, size: 18),
             label: const Text(
               'Try again',

@@ -1,3 +1,4 @@
+import 'package:mobile_frontend/services/auth/session_guard.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -39,11 +40,15 @@ class StepDetailScreen extends ConsumerStatefulWidget {
 }
 
 class _StepDetailScreenState extends ConsumerState<StepDetailScreen> {
+  late final SessionGuard _guard = ref.read(sessionGuardProvider);
+  late final SessionSnapshot? _session = _guard.snapshot;
+  bool get _current => mounted && _session != null && _guard.matches(_session!);
   @override
   void initState() {
     super.initState();
+    _session;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted ||
+      if (!_current ||
           widget.initialSection == StepNotificationSection.overview) {
         return;
       }
@@ -97,7 +102,7 @@ class _StepDetailScreenState extends ConsumerState<StepDetailScreen> {
         );
       },
     ).then((confirmed) {
-      if (confirmed == true) {
+      if (_current && confirmed == true) {
         onConfirm();
       }
     });
@@ -105,6 +110,7 @@ class _StepDetailScreenState extends ConsumerState<StepDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
     // CHANGED: Use jobData for the provider
     final screenState = ref.watch(stepDetailControllerProvider(widget.jobData));
     final controller = ref.read(
@@ -608,6 +614,11 @@ class TimelineBottomSheet extends ConsumerStatefulWidget {
 }
 
 class _TimelineBottomSheetState extends ConsumerState<TimelineBottomSheet> {
+  late final SessionGuard _guard = ref.read(sessionGuardProvider);
+  late final SessionSnapshot? _session = _guard.snapshot;
+  bool get _current => mounted && _session != null && _guard.matches(_session!);
+  @override
+  void initState() { super.initState(); _session; }
   final commentController = TextEditingController();
 
   // UI State for Filters
@@ -792,7 +803,8 @@ class _TimelineBottomSheetState extends ConsumerState<TimelineBottomSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final timelineAsync = ref.watch(stepTimelineProvider(widget.step.id));
+    if (!_current) return const SizedBox.shrink();
+    final timelineAsync = ref.watch(stepTimelineProvider((ref.read(accountEpochProvider), widget.step.id)));
 
     final currentWorkerId = ref.read(jobServiceProvider).currentWorkerId;
     final bool isWideScreen = MediaQuery.sizeOf(context).width > 800;
@@ -809,7 +821,7 @@ class _TimelineBottomSheetState extends ConsumerState<TimelineBottomSheet> {
             if (filteredEvents.isEmpty) {
               return RefreshIndicator(
                 onRefresh: () =>
-                    ref.refresh(stepTimelineProvider(widget.step.id).future),
+                    ref.refresh(stepTimelineProvider((ref.read(accountEpochProvider), widget.step.id)).future),
                 child: ListView(
                   controller: widget.scrollController,
                   physics: const AlwaysScrollableScrollPhysics(),
@@ -828,7 +840,7 @@ class _TimelineBottomSheetState extends ConsumerState<TimelineBottomSheet> {
             if (_isAttachmentOnlyMode) {
               return RefreshIndicator(
                 onRefresh: () =>
-                    ref.refresh(stepTimelineProvider(widget.step.id).future),
+                    ref.refresh(stepTimelineProvider((ref.read(accountEpochProvider), widget.step.id)).future),
                 child: _buildGalleryView(
                   filteredEvents,
                   widget.scrollController,
@@ -840,7 +852,7 @@ class _TimelineBottomSheetState extends ConsumerState<TimelineBottomSheet> {
 
             return RefreshIndicator(
               onRefresh: () =>
-                  ref.refresh(stepTimelineProvider(widget.step.id).future),
+                  ref.refresh(stepTimelineProvider((ref.read(accountEpochProvider), widget.step.id)).future),
               child: ListView.builder(
                 controller: widget.scrollController,
                 physics: const AlwaysScrollableScrollPhysics(),
@@ -1008,7 +1020,7 @@ class _TimelineBottomSheetState extends ConsumerState<TimelineBottomSheet> {
             icon: Icon(Icons.refresh, color: Theme.of(context).primaryColor),
             tooltip: "Refresh Activity",
             onPressed: () =>
-                ref.refresh(stepTimelineProvider(widget.step.id).future),
+                ref.refresh(stepTimelineProvider((ref.read(accountEpochProvider), widget.step.id)).future),
           ),
         ],
       ),
@@ -1257,6 +1269,7 @@ class _TimelineBottomSheetState extends ConsumerState<TimelineBottomSheet> {
                   child: IconButton(
                     icon: const Icon(Icons.send, color: Colors.white, size: 20),
                     onPressed: () async {
+                      if (!_current) return;
                       try {
                         await ref
                             .read(jobServiceProvider)
@@ -1265,11 +1278,13 @@ class _TimelineBottomSheetState extends ConsumerState<TimelineBottomSheet> {
                               commentController.text.trim(),
                               _inputType,
                             );
+                        if (!_current) return;
                         commentController.clear();
                         ref.refresh(
-                          stepTimelineProvider(widget.step.id).future,
+                          stepTimelineProvider((ref.read(accountEpochProvider), widget.step.id)).future,
                         );
                       } catch (e) {
+                        if (!_current) return;
                         ScaffoldMessenger.of(
                           context,
                         ).showSnackBar(SnackBar(content: Text("Error: $e")));
@@ -1297,6 +1312,7 @@ class _TimelineBottomSheetState extends ConsumerState<TimelineBottomSheet> {
   }
 
   void _showAttachmentOptions() {
+    if (!_current) return;
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -1304,12 +1320,14 @@ class _TimelineBottomSheetState extends ConsumerState<TimelineBottomSheet> {
       builder: (context) {
         return MultiAttachmentUploadSheet(
           onUploadItem: (path, type, desc) async {
+            if (!_current) throw StateError('Inactive session');
             await ref
                 .read(jobServiceProvider)
                 .addAttachment(widget.step.id, path, type, desc);
           },
           onUploadComplete: () {
-            ref.refresh(stepTimelineProvider(widget.step.id).future);
+            if (!_current) return;
+            ref.refresh(stepTimelineProvider((ref.read(accountEpochProvider), widget.step.id)).future);
             if (mounted) Navigator.pop(context);
           },
         );

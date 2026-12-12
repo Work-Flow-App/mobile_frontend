@@ -1,8 +1,9 @@
 import 'package:mobile_frontend/models/notification/notification_types.dart';
 
-/// Backend notification contracts (NotificationResponse and FCM data payload).
+/// Canonical authenticated REST notification only.
 class WorkerNotification {
   final int? id;
+  final String? eventRef;
   final String type;
   final String title;
   final String message;
@@ -14,6 +15,7 @@ class WorkerNotification {
 
   const WorkerNotification({
     required this.id,
+    this.eventRef,
     required this.type,
     required this.title,
     required this.message,
@@ -28,6 +30,7 @@ class WorkerNotification {
     final metadata = json['metadata'];
     return WorkerNotification(
       id: _parseInt(json['id']),
+      eventRef: json['eventRef'] as String?,
       type: (json['type'] ?? '').toString(),
       title: (json['title'] ?? 'Notification').toString(),
       message: (json['message'] ?? '').toString(),
@@ -39,30 +42,6 @@ class WorkerNotification {
       createdAt: DateTime.tryParse((json['createdAt'] ?? '').toString())
               ?.toLocal() ??
           DateTime.now(),
-    );
-  }
-
-  /// FCM sends ID/type/targetUrl/priority plus flattened metadata.
-  /// The visible title/body live in the FCM notification portion.
-  factory WorkerNotification.fromPush(
-    Map<String, dynamic> data, {
-    String? title,
-    String? body,
-  }) {
-    final metadata = Map<String, dynamic>.from(data);
-    for (final key in ['notificationId', 'type', 'targetUrl', 'priority']) {
-      metadata.remove(key);
-    }
-    return WorkerNotification(
-      id: _parseInt(data['notificationId']),
-      type: data['type']?.toString() ?? '',
-      title: title ?? 'New notification',
-      message: body ?? '',
-      targetUrl: data['targetUrl']?.toString(),
-      priority: data['priority']?.toString() ?? 'MEDIUM',
-      metadata: metadata,
-      isRead: false,
-      createdAt: DateTime.now(),
     );
   }
 
@@ -107,6 +86,7 @@ class WorkerNotification {
 
   WorkerNotification copyWith({bool? isRead}) => WorkerNotification(
         id: id,
+        eventRef: eventRef,
         type: type,
         title: title,
         message: message,

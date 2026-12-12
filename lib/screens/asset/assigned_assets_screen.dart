@@ -1,3 +1,4 @@
+import 'package:mobile_frontend/services/auth/session_guard.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_frontend/providers/asset/asset_provider.dart';
@@ -18,7 +19,7 @@ class AssignedAssetsScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final assetsAsync = ref.watch(assignedAssetsProvider);
+    final assetsAsync = ref.watch(assignedAssetsProvider(ref.read(accountEpochProvider)));
 
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
@@ -64,7 +65,7 @@ class AssignedAssetsScreen extends ConsumerWidget {
                 const SizedBox(height: 16),
                 Text("Error loading assets: $error"),
                 TextButton(
-                  onPressed: () => ref.refresh(assignedAssetsProvider),
+                  onPressed: () => ref.refresh(assignedAssetsProvider(ref.read(accountEpochProvider))),
                   child: const Text("Retry"),
                 ),
               ],
@@ -95,7 +96,7 @@ class AssignedAssetsScreen extends ConsumerWidget {
             }
 
             return RefreshIndicator(
-              onRefresh: () async => ref.refresh(assignedAssetsProvider.future),
+              onRefresh: () async => ref.refresh(assignedAssetsProvider(ref.read(accountEpochProvider)).future),
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final isTablet = constraints.maxWidth > 650;

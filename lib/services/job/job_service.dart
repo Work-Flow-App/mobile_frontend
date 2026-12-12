@@ -5,10 +5,8 @@ import 'package:mobile_frontend/models/job/work_log_model.dart';
 
 class JobService {
   final Dio _dio;
-  // In a real app, you would get this from the AuthProvider state
-  final int currentWorkerId = 16879745645878;
-
-  JobService(this._dio);
+  final int currentWorkerId;
+  JobService(this._dio, this.currentWorkerId);
 
   // GET /worker/job-workflow-steps
   // GET /worker/job-workflow-steps
@@ -22,7 +20,7 @@ class JobService {
           .reversed
           .toList();
     } catch (e) {
-      throw Exception('Failed to load assigned steps: $e');
+      throw Exception('Failed to load assigned steps');
     }
   }
 
@@ -43,7 +41,7 @@ class JobService {
     try {
       await _dio.post('/worker/job-workflow-steps/$stepId/start');
     } catch (e) {
-      throw Exception('Failed to start step: $e');
+      throw Exception('Failed to start step');
     }
   }
 
@@ -52,7 +50,7 @@ class JobService {
     try {
       await _dio.post('/worker/job-workflow-steps/$stepId/complete');
     } catch (e) {
-      throw Exception('Failed to complete step: $e');
+      throw Exception('Failed to complete step');
     }
   }
 
@@ -61,7 +59,7 @@ class JobService {
     try {
       await _dio.post('/worker/job-workflow-steps/$stepId/ongoing');
     } catch (e) {
-      throw Exception('Failed to mark step as ongoing: $e');
+      throw Exception('Failed to mark step as ongoing');
     }
   }
 
@@ -70,7 +68,7 @@ class JobService {
     try {
       await _dio.post('/worker/job-workflow-steps/$stepId/complete-ongoing');
     } catch (e) {
-      throw Exception('Failed to complete ongoing step: $e');
+      throw Exception('Failed to complete ongoing step');
     }
   }
 
@@ -89,7 +87,7 @@ class JobService {
         },
       );
     } catch (e) {
-      throw Exception('Failed to add comment: $e');
+      throw Exception('Failed to add comment');
     }
   }
 
@@ -117,7 +115,7 @@ class JobService {
         options: Options(headers: {'Content-Type': 'multipart/form-data'}),
       );
     } catch (e) {
-      throw Exception('Failed to upload attachment: $e');
+      throw Exception('Failed to upload attachment');
     }
   }
 
@@ -149,7 +147,7 @@ class JobService {
         },
       );
     } catch (e) {
-      throw Exception('Failed to add work log: $e');
+      throw Exception('Failed to add work log');
     }
   }
 }

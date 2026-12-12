@@ -1,3 +1,4 @@
+import 'package:mobile_frontend/services/auth/session_guard.dart';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -15,6 +16,10 @@ class FormDetailScreen extends ConsumerStatefulWidget {
 }
 
 class _FormDetailScreenState extends ConsumerState<FormDetailScreen> {
+  late final SessionGuard _guard = ref.read(sessionGuardProvider);
+  late final SessionSnapshot? _session = _guard.snapshot;
+  bool get _current => mounted && _session != null && _guard.matches(_session!);
+
   final GlobalKey<DynamicFormBuilderState> _formBuilderKey =
       GlobalKey<DynamicFormBuilderState>();
 
@@ -25,16 +30,19 @@ class _FormDetailScreenState extends ConsumerState<FormDetailScreen> {
   @override
   void initState() {
     super.initState();
+    _session;
     currentForm = widget.initialForm;
   }
 
   Future<void> _handleSaveValues(List<FormFieldValueDto> values) async {
+    if (!_current) return;
     try {
       final updatedForm = await ref
           .read(formServiceProvider)
           .updateValues(currentForm.id, values);
+      if (!_current) return;
       setState(() => currentForm = updatedForm);
-      ref.invalidate(assignedFormsProvider);
+      ref.invalidate(assignedFormsProvider(ref.read(accountEpochProvider)));
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text("Draft saved successfully"),
@@ -42,6 +50,7 @@ class _FormDetailScreenState extends ConsumerState<FormDetailScreen> {
         ),
       );
     } catch (e) {
+      if (!_current) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text("Error saving: $e"),
@@ -52,6 +61,7 @@ class _FormDetailScreenState extends ConsumerState<FormDetailScreen> {
   }
 
   Future<void> _handleFileUpload(int fieldId, File file) async {
+    if (!_current) return;
     try {
       showDialog(
         context: context,
@@ -62,9 +72,11 @@ class _FormDetailScreenState extends ConsumerState<FormDetailScreen> {
       final updatedForm = await ref
           .read(formServiceProvider)
           .uploadFile(currentForm.id, fieldId, file);
+      if (!_current) return;
       Navigator.pop(context);
       setState(() => currentForm = updatedForm);
     } catch (e) {
+      if (!_current) return;
       Navigator.pop(context);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -76,6 +88,7 @@ class _FormDetailScreenState extends ConsumerState<FormDetailScreen> {
   }
 
   Future<void> _handleFinalSubmit() async {
+    if (!_current) return;
     if (!_formBuilderKey.currentState!.validateForm()) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -94,6 +107,7 @@ class _FormDetailScreenState extends ConsumerState<FormDetailScreen> {
     }
 
     await _handleSaveValues(_formBuilderKey.currentState!.currentValues);
+    if (!_current) return;
 
     bool confirm =
         await showDialog(
@@ -130,15 +144,16 @@ class _FormDetailScreenState extends ConsumerState<FormDetailScreen> {
         ) ??
         false;
 
-    if (!confirm) return;
+    if (!_current || !confirm) return;
 
     setState(() => _isSubmitting = true);
     try {
       final updatedForm = await ref
           .read(formServiceProvider)
           .submitForm(currentForm.id);
+      if (!_current) return;
       setState(() => currentForm = updatedForm);
-      ref.invalidate(assignedFormsProvider);
+      ref.invalidate(assignedFormsProvider(ref.read(accountEpochProvider)));
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text("Form Submitted Successfully!"),
@@ -146,6 +161,7 @@ class _FormDetailScreenState extends ConsumerState<FormDetailScreen> {
         ),
       );
     } catch (e) {
+      if (!_current) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(e.toString().replaceAll("Exception:", "").trim()),
@@ -153,18 +169,21 @@ class _FormDetailScreenState extends ConsumerState<FormDetailScreen> {
         ),
       );
     } finally {
-      setState(() => _isSubmitting = false);
+      if (_current) setState(() => _isSubmitting = false);
     }
   }
 
   Future<void> _downloadPdf() async {
+    if (!_current) return;
     setState(() => _isDownloadingPdf = true);
     try {
       final path = await ref
           .read(formServiceProvider)
           .downloadPdf(currentForm.id, currentForm.title);
+      if (!_current) return;
       await OpenFilex.open(path);
     } catch (e) {
+      if (!_current) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text("Failed to download PDF: $e"),
@@ -172,12 +191,13 @@ class _FormDetailScreenState extends ConsumerState<FormDetailScreen> {
         ),
       );
     } finally {
-      setState(() => _isDownloadingPdf = false);
+      if (_current) setState(() => _isDownloadingPdf = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
     return Scaffold(
       backgroundColor: const Color(0xFFF8FAFC),
       // Wrapping with NestedScrollView to achieve the Hide-on-scroll AppBar behavior

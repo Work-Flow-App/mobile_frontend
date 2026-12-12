@@ -962,12 +962,14 @@ class DynamicFormBuilderState extends State<DynamicFormBuilder> {
                     Navigator.pop(ctx);
                     FilePickerResult? result = await FilePicker.platform
                         .pickFiles(type: FileType.any);
-                    if (result != null && result.files.single.path != null) {
+                    if (mounted &&
+                        result != null &&
+                        result.files.single.path != null) {
                       await widget.onFileUpload(
                         field.fieldId,
                         File(result.files.single.path!),
                       );
-                      state.didChange("uploaded");
+                      if (mounted && state.mounted) state.didChange("uploaded");
                     }
                   },
                 ),
@@ -981,12 +983,12 @@ class DynamicFormBuilderState extends State<DynamicFormBuilder> {
                     final XFile? photo = await picker.pickImage(
                       source: ImageSource.camera,
                     );
-                    if (photo != null) {
+                    if (mounted && photo != null) {
                       await widget.onFileUpload(
                         field.fieldId,
                         File(photo.path),
                       );
-                      state.didChange("uploaded");
+                      if (mounted && state.mounted) state.didChange("uploaded");
                     }
                   },
                 ),
@@ -1002,7 +1004,8 @@ class DynamicFormBuilderState extends State<DynamicFormBuilder> {
                         builder: (context) => SketchPadScreen(
                           onSave: (File file) async {
                             await widget.onFileUpload(field.fieldId, file);
-                            state.didChange("uploaded");
+                            if (mounted && state.mounted)
+                              state.didChange("uploaded");
                           },
                         ),
                       ),
@@ -1196,14 +1199,21 @@ class _SketchPadScreenState extends State<SketchPadScreen> {
                       if (_controller.isNotEmpty) {
                         setState(() => _isSaving = true);
                         final bytes = await _controller.toPngBytes();
-                        if (bytes != null) {
+                        if (mounted && bytes != null) {
                           final tempDir = await getTemporaryDirectory();
+                          if (!mounted) return;
                           final file = File(
                             '${tempDir.path}/sketch_${DateTime.now().millisecondsSinceEpoch}.png',
                           );
-                          await file.writeAsBytes(bytes);
-                          await widget.onSave(file);
-                          if (mounted) Navigator.pop(context);
+                          try {
+                            await file.writeAsBytes(bytes);
+                            if (mounted) await widget.onSave(file);
+                            if (mounted) Navigator.pop(context);
+                          } finally {
+                            try {
+                              if (await file.exists()) await file.delete();
+                            } catch (_) {}
+                          }
                         }
                         if (mounted) setState(() => _isSaving = false);
                       }

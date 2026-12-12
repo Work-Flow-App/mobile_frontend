@@ -1,6 +1,7 @@
+import 'package:mobile_frontend/services/auth/session_guard.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart'; 
-import 'package:flutter/gestures.dart'; 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:mobile_frontend/providers/job/map_provider.dart';
@@ -54,7 +55,9 @@ class _JobLocationsMapState extends ConsumerState<JobLocationsMap> {
 
   @override
   Widget build(BuildContext context) {
-    final markersAsync = ref.watch(mapMarkersProvider);
+    final markersAsync = ref.watch(
+      mapMarkersProvider(ref.read(accountEpochProvider)),
+    );
 
     return Container(
       height: 400,

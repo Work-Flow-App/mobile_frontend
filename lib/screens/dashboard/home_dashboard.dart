@@ -1,3 +1,4 @@
+import 'package:mobile_frontend/services/auth/session_guard.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_frontend/models/auth/auth_state.dart';
@@ -281,7 +282,7 @@ class HomeDashboard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final stepsAsync = ref.watch(assignedStepsFutureProvider);
+    final stepsAsync = ref.watch(assignedStepsFutureProvider(ref.read(accountEpochProvider)));
     final authState = ref.watch(authNotifierProvider);
 
     return Scaffold(
@@ -302,7 +303,7 @@ class HomeDashboard extends ConsumerWidget {
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (_, __) => RefreshIndicator(
           onRefresh: () async =>
-              ref.refresh(assignedStepsFutureProvider.future),
+              ref.refresh(assignedStepsFutureProvider(ref.read(accountEpochProvider)).future),
           child: CustomScrollView(
             physics: const AlwaysScrollableScrollPhysics(),
             slivers: [
@@ -392,7 +393,7 @@ class TabletSplitView extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final selectedStepId = ref.watch(selectedStepIdProvider);
-    final allSteps = ref.watch(assignedStepsFutureProvider).value ?? [];
+    final allSteps = ref.watch(assignedStepsFutureProvider(ref.read(accountEpochProvider))).value ?? [];
 
     Widget detailView;
     if (selectedStepId == null) {

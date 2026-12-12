@@ -1,436 +1,493 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
-
+import 'dart:math';
+import 'package:dio/dio.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:mobile_frontend/config/env.dart';
-import 'package:mobile_frontend/models/notification/worker_notification.dart';
-import 'package:mobile_frontend/providers/job/job_provider.dart';
-import 'package:mobile_frontend/providers/notification/notification_provider.dart';
-import 'package:mobile_frontend/services/notification/notification_api.dart';
-import 'package:mobile_frontend/services/storage/storage_service.dart';
+import 'package:jwt_decoder/jwt_decoder.dart';
 import 'package:stomp_dart_client/stomp_dart_client.dart';
+import '../../config/env.dart';
+import '../../models/auth/auth_model.dart';
+import '../../models/notification/push_envelope.dart';
+import '../../models/notification/worker_notification.dart';
+import '../../providers/auth/auth_notifier.dart';
+import '../../providers/job/job_provider.dart';
+import '../../providers/notification/notification_provider.dart';
+import '../auth/access_coordinator.dart';
+import '../auth/session_guard.dart';
+import '../storage/storage_service.dart';
+import 'notification_api.dart';
 
 final notificationRuntimeProvider = Provider<NotificationRuntime>((ref) {
-  final instance = NotificationRuntime(ref, ref.read(notificationApiProvider));
-  ref.onDispose(instance.dispose);
-  return instance;
+  final runtime = NotificationRuntime(ref);
+  ref.onDispose(runtime.dispose);
+  return runtime;
 });
 
-/// Lives for the app process; activates only while a worker is authenticated.
-/// FCM notification messages display automatically in background/terminated
-/// states. We show a local notification ONLY while foregrounded.
+typedef NotificationOpen = Future<void> Function(WorkerNotification, SessionSnapshot, bool Function());
+
+/// One app-lifetime coordinator. The native lane serializes all shared Firebase
+/// operations, local show/cancel, and registrations. No destructive operation
+/// is timed out and then allowed to continue concurrently with a new login.
 class NotificationRuntime {
   final Ref _ref;
-  final NotificationApi _api;
-  final FlutterLocalNotificationsPlugin _local =
-      FlutterLocalNotificationsPlugin();
-  StompClient? _stomp;
-  StreamSubscription<RemoteMessage>? _foregroundSubscription;
-  StreamSubscription<RemoteMessage>? _openedSubscription;
-  StreamSubscription<String>? _tokenSubscription;
-  Future<void> Function(WorkerNotification)? _onOpen;
-  Future<void> Function()? _onForceLogout;
+  final FlutterLocalNotificationsPlugin _local = FlutterLocalNotificationsPlugin();
+  NotificationRuntime(this._ref);
+  SessionGuard get _guard => _ref.read(sessionGuardProvider);
+  StorageService get _storage => _ref.read(storageServiceProvider);
+  NotificationApi get _api => _ref.read(notificationApiProvider);
+  bool get _mobile => !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
+  bool get _fcm => _mobile && Firebase.apps.isNotEmpty;
+  bool _disposed = false, _configured = false, _localReady = false;
+  SessionSnapshot? _session;
+  DeviceBinding? _binding;
+  Future<void> _nativeLane = Future<void>.value();
+  Future<void>? _configuration;
+  Future<bool>? _cleanup;
+  NotificationOpen? _onOpen;
   bool Function()? _canBufferTap;
-  WorkerNotification? _pendingOpen;
-  bool _configured = false;
-  bool _active = false;
-  bool _localReady = false;
-  int _generation = 0;
-  String? _registeredToken;
-  Future<void>? _registrationInFlight;
-  String? _lastOpenKey;
-  DateTime? _lastOpenTime;
+  StreamSubscription<RemoteMessage>? _foreground, _opened;
+  StreamSubscription<String>? _tokens;
+  int _requested = 0, _handled = 0, _registrationFailures = 0;
+  String? _lastObservedToken;
+  bool _registrationQueued = false, _askedPermission = false, _collisionRecoveryUsed = false;
+  Timer? _registrationRetry, _freshness, _socketRetry, _socketExpiry, _socketHandshake, _socketHealthy, _reconcileTimer;
+  StompClient? _socket;
+  int _socketInstance = 0, _socketFailures = 0;
+  bool _connecting = false;
+  String? _rejectedSocketToken;
+  ({PushEnvelope envelope, String sid, DateTime expires})? _pending;
+  final Set<String> _displayed = {}, _openedEvents = {}, _processing = {};
 
-  NotificationRuntime(this._ref, this._api);
+  bool _current(SessionSnapshot s) => !_disposed && identical(_session, s) && _guard.matches(s);
+  bool _accept(SessionSnapshot s, PushEnvelope e) => _current(s) && _binding?.id == e.bindingId &&
+      _binding?.sessionId == s.sessionId && _binding?.installationId == s.installationId;
+  Future<T> _native<T>(Future<T> Function() action) {
+    final task = _nativeLane.then<T>((_) => action());
+    _nativeLane = task.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    return task;
+  }
 
-  Future<void> configure({
-    required Future<void> Function(WorkerNotification) onOpen,
-    required Future<void> Function() onForceLogout,
-    required bool Function() canBufferTap,
-  }) async {
+  Future<void> configure({required NotificationOpen onOpen, required bool Function() canBufferTap}) {
     _onOpen = onOpen;
-    _onForceLogout = onForceLogout;
     _canBufferTap = canBufferTap;
-    if (_configured) return;
+    return _configuration ??= _native(_configureNative);
+  }
+  Future<void> _configureNative() async {
+    if (_configured || _disposed) return;
     _configured = true;
-    if (Firebase.apps.isEmpty || kIsWeb) {
-      debugPrint(
-        'Firebase is not configured on this device. REST inbox still works.',
-      );
-      return;
-    }
-
+    if (!_mobile) return;
     try {
-      await _local.initialize(
-        settings: const InitializationSettings(
-          android: AndroidInitializationSettings('@mipmap/ic_launcher'),
-          iOS: DarwinInitializationSettings(
-            requestAlertPermission: false,
-            requestBadgePermission: false,
-            requestSoundPermission: false,
-          ),
-        ),
-        onDidReceiveNotificationResponse: (response) {
-          final payload = response.payload;
-          if (payload == null) return;
-          try {
-            final data = Map<String, dynamic>.from(jsonDecode(payload));
-            _handleOpen(WorkerNotification.fromPush(data));
-          } catch (e) {
-            debugPrint('Invalid local notification payload: $e');
-          }
-        },
-      );
+      await _local.initialize(settings: const InitializationSettings(
+        android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+        iOS: DarwinInitializationSettings(requestAlertPermission: false, requestBadgePermission: false, requestSoundPermission: false),
+      ), onDidReceiveNotificationResponse: (response) => _localTap(response.payload));
       _localReady = true;
-      final android = _local
-          .resolvePlatformSpecificImplementation<
-            AndroidFlutterLocalNotificationsPlugin
-          >();
-      await android?.createNotificationChannel(
-        const AndroidNotificationChannel(
-          'workflow_default',
-          'Workflow updates',
-          description: 'Task and conversation updates',
-          importance: Importance.defaultImportance,
-        ),
-      );
-      await android?.createNotificationChannel(
-        const AndroidNotificationChannel(
-          'workflow_high_importance',
-          'Important workflow alerts',
-          description: 'Urgent workflow and SLA alerts',
-          importance: Importance.high,
-        ),
-      );
+      final android = _local.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+      await android?.createNotificationChannel(const AndroidNotificationChannel('workflow_default', 'Workflow updates', importance: Importance.defaultImportance));
+      await android?.createNotificationChannel(const AndroidNotificationChannel('workflow_high_importance', 'Important workflow alerts', importance: Importance.high));
       final launch = await _local.getNotificationAppLaunchDetails();
-      final payload = launch?.notificationResponse?.payload;
-      if (launch?.didNotificationLaunchApp == true && payload != null) {
-        final data = Map<String, dynamic>.from(jsonDecode(payload));
-        _handleOpen(WorkerNotification.fromPush(data));
-      }
-    } catch (e) {
-      debugPrint('Local notifications initialization failed: $e');
-    }
-
+      if (launch?.didNotificationLaunchApp == true) _localTap(launch?.notificationResponse?.payload, cold: true);
+    } catch (_) { debugPrint('Local notification setup unavailable'); }
+    if (!_fcm || _disposed) return;
     try {
-      // Native foreground alerts are disabled to prevent duplicate banners;
-      // flutter_local_notifications displays the one foreground alert.
-      await FirebaseMessaging.instance
-          .setForegroundNotificationPresentationOptions(
-            alert: false,
-            badge: false,
-            sound: false,
-          );
-      _foregroundSubscription = FirebaseMessaging.onMessage.listen((message) {
-        if (!_active) return;
-        final notification = WorkerNotification.fromPush(
-          message.data,
-          title: message.notification?.title,
-          body: message.notification?.body,
-        );
-        _ref.read(workerNotificationsProvider.notifier).refresh();
-        _ref.read(workerNotificationsProvider.notifier).refreshCount();
-        _ref.invalidate(assignedStepsFutureProvider);
-        _showForegroundNotification(notification, message.data);
+      await FirebaseMessaging.instance.setForegroundNotificationPresentationOptions(alert: false, badge: false, sound: false);
+      _foreground = FirebaseMessaging.onMessage.listen((message) {
+        final envelope = PushEnvelope.parse(message.data);
+        if (envelope != null) unawaited(_receive(envelope, open: false));
       });
-      _openedSubscription = FirebaseMessaging.onMessageOpenedApp.listen((
-        message,
-      ) {
-        _handleOpen(
-          WorkerNotification.fromPush(
-            message.data,
-            title: message.notification?.title,
-            body: message.notification?.body,
-          ),
-        );
+      _opened = FirebaseMessaging.onMessageOpenedApp.listen((message) {
+        final envelope = PushEnvelope.parse(message.data);
+        if (envelope != null) unawaited(_receive(envelope, open: true));
       });
-      _tokenSubscription = FirebaseMessaging.instance.onTokenRefresh.listen((
-        token,
-      ) {
-        if (_active) _registerToken(token, _generation);
+      _tokens = FirebaseMessaging.instance.onTokenRefresh.listen((token) {
+        final s = _session;
+        if (s != null && _current(s) && _binding?.token != token && _lastObservedToken != token) {
+          _lastObservedToken = token;
+          _requestRegistration(s, changedToken: true);
+        }
       });
       final initial = await FirebaseMessaging.instance.getInitialMessage();
-      if (initial != null) {
-        _handleOpen(
-          WorkerNotification.fromPush(
-            initial.data,
-            title: initial.notification?.title,
-            body: initial.notification?.body,
-          ),
-        );
+      final envelope = PushEnvelope.parse(initial?.data);
+      if (envelope != null) unawaited(_receive(envelope, open: true, cold: true));
+    } catch (_) { debugPrint('Firebase notification setup unavailable'); }
+  }
+  void _localTap(String? payload, {bool cold = false}) {
+    if (payload == null || payload.length > 512) return;
+    try {
+      final envelope = PushEnvelope.parse(jsonDecode(payload));
+      if (envelope != null) unawaited(_receive(envelope, open: true, cold: cold));
+    } catch (_) { /* malformed, untrusted payload */ }
+  }
+
+  void activate() {
+    final s = _guard.snapshot;
+    if (_disposed || s == null || identical(_session, s)) return;
+    _session = s;
+    _binding = null;
+    _lastObservedToken = null;
+    _askedPermission = false;
+    _collisionRecoveryUsed = false;
+    _registrationFailures = _socketFailures = 0;
+    _rejectedSocketToken = null;
+    _reconcile(s);
+    unawaited(_connect(s));
+    _requestRegistration(s);
+    _freshness?.cancel();
+    _freshness = Timer.periodic(const Duration(minutes: 15), (_) {
+      if (_current(s)) _requestRegistration(s);
+    });
+  }
+
+  void _requestRegistration(SessionSnapshot s, {bool retry = false, bool changedToken = false}) {
+    if (!_current(s) || !_fcm) return;
+    if (_registrationQueued && !changedToken) return;
+    if (!retry) _registrationFailures = 0;
+    _registrationRetry?.cancel();
+    ++_requested;
+    // Coalesce resume/refresh duplicates. A real token change invalidates
+    // the local binding immediately; same-token freshness keeps valid taps.
+    if (changedToken) _binding = null;
+    if (_registrationQueued) return;
+    _registrationQueued = true;
+    unawaited(_native(() async {
+      try {
+        while (_current(s) && _handled != _requested) {
+          final ticket = _requested;
+          _handled = ticket;
+          await _register(s, ticket);
+        }
+      } finally {
+        _registrationQueued = false;
+        final next = _session;
+        if (next != null && _current(next) && _handled != _requested) _requestRegistration(next, changedToken: true);
       }
-    } catch (e) {
-      debugPrint('FCM listeners could not be started: $e');
-    }
+    }).catchError((Object _) { debugPrint('Notification registration unavailable'); }));
   }
-
-  Future<void> activate() async {
-    if (_active) return;
-    _active = true;
-    final generation = ++_generation;
-    final notifications = _ref.read(workerNotificationsProvider.notifier);
-    await Future.wait([notifications.refresh(), notifications.refreshCount()]);
-    if (!_active || generation != _generation) return;
-    await _connectWebSocket(generation);
-    _registerCurrentDevice(generation);
-    _openPending();
-  }
-
-  Future<void> _connectWebSocket(int generation) async {
-    final accessToken = await _ref
-        .read(storageServiceProvider)
-        .getAccessToken();
-    if (accessToken == null || !_active || generation != _generation) return;
-    _stomp?.deactivate();
-    _stomp = StompClient(
-      config: StompConfig.sockJS(
-        url: Env.notificationSocketUrl,
-        stompConnectHeaders: {'Authorization': 'Bearer $accessToken'},
-        reconnectDelay: const Duration(seconds: 5),
-        onConnect: (_) {
-          if (!_active || generation != _generation) return;
-          _stomp?.subscribe(
-            destination: '/user/queue/notifications',
-            callback: (frame) {
-              if (!_active || generation != _generation || frame.body == null) {
-                return;
-              }
-              try {
-                final payload = Map<String, dynamic>.from(
-                  jsonDecode(frame.body!),
-                );
-                if (payload['type'] == 'FORCE_LOGOUT') {
-                  _onForceLogout?.call();
-                  return;
-                }
-                final notification = WorkerNotification.fromJson(payload);
-                _ref
-                    .read(workerNotificationsProvider.notifier)
-                    .onRealtime(notification);
-                if (notification.stepId != null) {
-                  _ref.invalidate(assignedStepsFutureProvider);
-                }
-              } catch (e) {
-                debugPrint('Invalid STOMP notification: $e');
-              }
-            },
-          );
-          _ref.read(workerNotificationsProvider.notifier).refresh();
-          _ref.read(workerNotificationsProvider.notifier).refreshCount();
-        },
-        onStompError: (frame) =>
-            debugPrint('Notification STOMP error: ${frame.body}'),
-        onWebSocketError: (error) =>
-            debugPrint('Notification socket error: $error'),
-      ),
-    )..activate();
-  }
-
-  Future<void> _registerCurrentDevice(int generation) async {
-    if (Firebase.apps.isEmpty || kIsWeb) return;
+  Future<void> _register(SessionSnapshot s, int ticket) async {
+    bool latest() => _current(s) && _requested == ticket;
+    if (!latest()) return;
+    final api = _api; // fixed generation transport
     try {
       final messaging = FirebaseMessaging.instance;
-      final permission = await messaging.requestPermission(
-        alert: true,
-        badge: true,
-        sound: true,
-      );
-      if (!_active || generation != _generation) return;
-      if (permission.authorizationStatus == AuthorizationStatus.denied ||
-          permission.authorizationStatus == AuthorizationStatus.notDetermined) {
+      var permission = await messaging.getNotificationSettings();
+      if (!latest()) return;
+      if (!_askedPermission && (permission.authorizationStatus == AuthorizationStatus.notDetermined ||
+          (defaultTargetPlatform == TargetPlatform.android && permission.authorizationStatus == AuthorizationStatus.denied))) {
+        _askedPermission = true;
+        permission = await messaging.requestPermission(alert: true, badge: false, sound: true);
+        if (!latest()) return;
+      }
+      if (permission.authorizationStatus != AuthorizationStatus.authorized && permission.authorizationStatus != AuthorizationStatus.provisional) {
+        _binding = null;
+        // Use the last persisted binding, never delete by a token string.
+        final old = await _guard.withCredentialLock(() async {
+          _guard.requireCurrent(s);
+          final data = await _storage.read();
+          final raw = data['binding'];
+          return raw is Map ? raw['bindingId'] : null;
+        });
+        if (!latest()) return;
+        // Persist only after the DELETE succeeds so permission cleanup can retry.
+        if (isOpaqueId(old)) await api.unregisterDevice(old as String);
+        if (!latest()) return;
+        await _guard.withCredentialLock(() async { if (latest()) await _storage.clearBinding(s.sessionId); });
+        if (latest()) await messaging.setAutoInitEnabled(false);
         return;
       }
-      if (Platform.isIOS && await messaging.getAPNSToken() == null) {
-        // iOS APNs registration may finish after startup. Retry on resume.
-        return;
+      await messaging.setAutoInitEnabled(true);
+      if (!latest()) return;
+      if (defaultTargetPlatform == TargetPlatform.iOS) {
+        final apns = await messaging.getAPNSToken();
+        if (!latest()) return;
+        if (apns == null) { _retryRegistration(s); return; }
       }
       final token = await messaging.getToken();
-      if (token != null) await _registerToken(token, generation);
-    } catch (e) {
-      debugPrint('FCM device token registration failed: $e');
-    }
-  }
-
-  Future<void> _registerToken(String token, int generation) async {
-    if (kIsWeb ||
-        !_active ||
-        generation != _generation ||
-        token == _registeredToken) {
-      return;
-    }
-    final previousRegistration = _registrationInFlight;
-    if (previousRegistration != null) await previousRegistration;
-    if (!_active || generation != _generation) return;
-    final task = _performTokenRegistration(token);
-    _registrationInFlight = task;
-    try {
-      await task;
-    } finally {
-      if (identical(_registrationInFlight, task)) _registrationInFlight = null;
-    }
-  }
-
-  Future<void> _performTokenRegistration(String token) async {
-    try {
-      await _api.registerDevice(token, Platform.isIOS ? 'IOS' : 'ANDROID');
-      _registeredToken = token;
-      await _ref.read(storageServiceProvider).savePushToken(token);
-    } catch (e) {
-      debugPrint('Backend device registration failed: $e');
-    }
-  }
-
-  Future<void> _showForegroundNotification(
-    WorkerNotification notification,
-    Map<String, dynamic> data,
-  ) async {
-    if (!_localReady || notification.title.isEmpty) return;
-    try {
-      final channel = notification.isHighPriority
-          ? 'workflow_high_importance'
-          : 'workflow_default';
-      await _local.show(
-        id:
-            (notification.id ?? DateTime.now().millisecondsSinceEpoch) %
-            2147483647,
-        title: notification.title,
-        body: notification.message,
-        notificationDetails: NotificationDetails(
-          android: AndroidNotificationDetails(
-            channel,
-            notification.isHighPriority
-                ? 'Important workflow alerts'
-                : 'Workflow updates',
-            channelDescription: 'Updates about your assigned workflow',
-            importance: notification.isHighPriority
-                ? Importance.high
-                : Importance.defaultImportance,
-            priority: notification.isHighPriority
-                ? Priority.high
-                : Priority.defaultPriority,
-          ),
-          iOS: const DarwinNotificationDetails(
-            presentAlert: true,
-            presentSound: true,
-          ),
-        ),
-        payload: jsonEncode(data),
-      );
-    } catch (e) {
-      debugPrint('Foreground notification display failed: $e');
-    }
-  }
-
-  void _handleOpen(WorkerNotification notification) {
-    if (!_active) {
-      if (_canBufferTap?.call() == true) _pendingOpen = notification;
-      return;
-    }
-    final key =
-        '${notification.id}:${notification.targetUrl}:${notification.type}';
-    if (_lastOpenKey == key &&
-        _lastOpenTime != null &&
-        DateTime.now().difference(_lastOpenTime!) <
-            const Duration(seconds: 3)) {
-      return;
-    }
-    _lastOpenKey = key;
-    _lastOpenTime = DateTime.now();
-    _onOpen
-        ?.call(notification)
-        .catchError(
-          (Object error) => debugPrint('Could not open notification: $error'),
-        );
-  }
-
-  void _openPending() {
-    final pending = _pendingOpen;
-    if (pending == null || !_active) return;
-    _pendingOpen = null;
-    _handleOpen(pending);
-  }
-
-  Future<void> onResume() async {
-    if (!_active) return;
-    final notifications = _ref.read(workerNotificationsProvider.notifier);
-    notifications.refreshCount();
-    notifications.refresh();
-    await _connectWebSocket(_generation);
-    _registerCurrentDevice(_generation);
-  }
-
-  Future<void> deactivate({
-    bool unregister = false,
-    Future<void> Function(String token)? unregisterWith,
-  }) async {
-    final wasActive = _active;
-
-    _active = false;
-    ++_generation;
-
-    _stomp?.deactivate();
-    _stomp = null;
-
-    _pendingOpen = null;
-    _lastOpenKey = null;
-    _lastOpenTime = null;
-
-    _ref.read(workerNotificationsProvider.notifier).clear();
-
-    // Wait for ongoing token registration to finish.
-    await _registrationInFlight;
-
-    final storage = _ref.read(storageServiceProvider);
-
-    final oldToken =
-        _registeredToken ?? (unregister ? await storage.getPushToken() : null);
-
-    _registeredToken = null;
-
-    // Unregister the outgoing user's FCM token.
-    if (unregister && oldToken != null) {
-      try {
-        if (unregisterWith != null) {
-          await unregisterWith(oldToken);
-        } else {
-          await _api.unregisterDevice(oldToken);
-        }
-
-        await storage.deletePushToken();
-      } catch (e) {
-        debugPrint('Could not unregister FCM token');
+      if (!latest()) return;
+      if (token == null || token.isEmpty || token.length > 512 || RegExp(r'\s').hasMatch(token)) { _retryRegistration(s); return; }
+      _lastObservedToken = token;
+      if (_binding?.token != token) _binding = null;
+      final sequence = await _guard.withCredentialLock(() async {
+        if (!latest()) throw const InvalidSession();
+        return _storage.reserveSequence(s.sessionId);
+      });
+      if (!latest()) return;
+      final binding = await api.registerDevice(token, defaultTargetPlatform == TargetPlatform.iOS ? 'IOS' : 'ANDROID', s.installationId, sequence);
+      if (!latest()) return;
+      if (binding.sessionId != s.sessionId || binding.installationId != s.installationId) throw const InvalidSession();
+      await _guard.withCredentialLock(() async {
+        if (!latest()) return;
+        await _storage.saveBinding(binding, sequence);
+      });
+      if (!latest()) return;
+      _binding = binding;
+      _registrationFailures = 0;
+      _openPending(s);
+    } on DioException catch (error) {
+      if (!latest()) return;
+      _binding = null;
+      if (error.response?.statusCode == 409 && !_collisionRecoveryUsed) {
+        // New installation may have inherited a provider token. One controlled
+        // regeneration, only while still owning the native lane/current session.
+        _collisionRecoveryUsed = true;
+        _binding = null;
+        _lastObservedToken = null;
+        try { await FirebaseMessaging.instance.deleteToken(); } catch (_) {}
+        if (latest()) _retryRegistration(s);
+      } else if (error.response?.statusCode != 401 && error.response?.statusCode != 403) {
+        _retryRegistration(s);
       }
+    } on InvalidSession {
+      if (latest()) { _binding = null; unawaited(_forceLogout(s)); }
+    } catch (_) {
+      if (latest()) { _binding = null; _retryRegistration(s); }
     }
+  }
+  void _retryRegistration(SessionSnapshot s) {
+    if (!_current(s) || _registrationFailures >= 6) return;
+    final delay = min(60, 2 * (1 << _registrationFailures++)) + Random().nextInt(3);
+    _registrationRetry?.cancel();
+    _registrationRetry = Timer(Duration(seconds: delay), () => _requestRegistration(s, retry: true));
+  }
 
-    // Remove existing local notifications.
-    if (_localReady) {
-      try {
-        await _local.cancelAll();
-      } catch (_) {}
+  Future<void> _receive(PushEnvelope envelope, {required bool open, bool cold = false}) async {
+    final s = _session;
+    if (s == null || !_accept(s, envelope)) {
+      if (open && cold && _canBufferTap?.call() == true) await _bufferCold(envelope);
+      return;
     }
-
-    // Delete Firebase token.
-    if (wasActive && Firebase.apps.isNotEmpty && !kIsWeb) {
-      try {
-        await FirebaseMessaging.instance.deleteToken();
-        await storage.deletePushToken();
-      } catch (_) {
-        debugPrint('Could not delete local FCM token');
+    final key = '${envelope.bindingId}:${envelope.eventRef}';
+    final seen = open ? _openedEvents : _displayed;
+    final processingKey = '${open ? 'open' : 'show'}:$key';
+    if (seen.contains(key) || !_processing.add(processingKey)) return;
+    final api = _api;
+    try {
+      final owned = await api.fetchByReference(envelope.eventRef);
+      if (!_accept(s, envelope)) return;
+      if (open) {
+        _remember(seen, key);
+        final callback = _onOpen;
+        if (callback != null && _accept(s, envelope)) await callback(owned, s, () => _accept(s, envelope));
+      } else {
+        _reconcile(s);
+        if (owned.stepId != null && _accept(s, envelope)) _ref.invalidate(assignedStepsFutureProvider(_ref.read(accountEpochProvider)));
+        // Read/prefs may change after delivery; no private tray content ever.
+        if (owned.isRead) return;
+        final prefs = await api.preferences();
+        if (!_accept(s, envelope) || prefs.any((p) => p.type == owned.type && !p.pushEnabled)) return;
+        await _native(() async {
+          if (!_accept(s, envelope) || !_localReady) return;
+          final permission = await FirebaseMessaging.instance.getNotificationSettings();
+          if (!_accept(s, envelope) || (permission.authorizationStatus != AuthorizationStatus.authorized && permission.authorizationStatus != AuthorizationStatus.provisional)) return;
+          _remember(seen, key);
+          await _local.show(id: owned.id! % 2147483647, title: 'WorkFloow', body: 'You have a new update.',
+            notificationDetails: NotificationDetails(
+              android: AndroidNotificationDetails(
+                owned.isHighPriority ? 'workflow_high_importance' : 'workflow_default',
+                owned.isHighPriority ? 'Important workflow alerts' : 'Workflow updates',
+                importance: owned.isHighPriority ? Importance.high : Importance.defaultImportance,
+                priority: owned.isHighPriority ? Priority.high : Priority.defaultPriority,
+              ),
+              iOS: const DarwinNotificationDetails(presentAlert: true, presentSound: true, presentBadge: false),
+            ), payload: jsonEncode(envelope.toJson()));
+        });
       }
+    } catch (_) { /* no canonical ownership or temporary failure: no action */ }
+    finally { if (_current(s)) _processing.remove(processingKey); }
+  }
+  void _remember(Set<String> set, String key) {
+    set.add(key);
+    if (set.length > 256) set.remove(set.first);
+  }
+  Future<void> _bufferCold(PushEnvelope envelope) async {
+    final generation = _guard.generation;
+    try {
+      final sid = await _guard.withCredentialLock(() async {
+        if (await _storage.hasLogoutMarker()) return null;
+        final data = await _storage.read();
+        final account = _storage.account(data);
+        final binding = data['binding'];
+        return account != null && binding is Map && binding['bindingId'] == envelope.bindingId &&
+            binding['sessionId'] == account.sessionId && binding['installationId'] == account.installationId ? account.sessionId : null;
+      });
+      if (_disposed || sid == null || _canBufferTap?.call() != true) return;
+      final active = _session;
+      if (active != null && _accept(active, envelope) && active.sessionId == sid) {
+        unawaited(_receive(envelope, open: true));
+      } else if (generation == _guard.generation || (active != null && active.sessionId == sid)) {
+        _pending = (envelope: envelope, sid: sid, expires: DateTime.now().add(const Duration(minutes: 2)));
+      }
+    } catch (_) { /* fail closed */ }
+  }
+  void _openPending(SessionSnapshot s) {
+    final pending = _pending;
+    _pending = null;
+    if (pending != null && pending.sid == s.sessionId && pending.expires.isAfter(DateTime.now()) && _accept(s, pending.envelope)) {
+      unawaited(_receive(pending.envelope, open: true));
     }
   }
 
+  void _reconcile(SessionSnapshot s) {
+    if (!_current(s)) return;
+    if (_reconcileTimer?.isActive ?? false) return;
+    _reconcileTimer = Timer(const Duration(milliseconds: 150), () async {
+      if (!_current(s)) return;
+      final notifier = _ref.read(workerNotificationsProvider.notifier);
+      await notifier.refresh();
+      if (_current(s)) await notifier.refreshCount();
+    });
+  }
+
+  Future<void> _connect(SessionSnapshot s) async {
+    if (!_current(s) || _socket != null || _connecting) return;
+    _socketRetry?.cancel();
+    _connecting = true;
+    final instance = ++_socketInstance;
+    bool currentSocket() => _current(s) && instance == _socketInstance;
+    String? usedToken;
+    try {
+      final uri = Uri.parse(Env.notificationSocketUrl);
+      final apiUri = Uri.parse(Env.baseUrl);
+      if (uri.host != apiUri.host || uri.port != apiUri.port || uri.scheme != apiUri.scheme || uri.userInfo.isNotEmpty) {
+        debugPrint('Untrusted notification socket configuration');
+        return;
+      }
+      final token = await _ref.read(accessCoordinatorProvider).token(s, rejectedToken: _rejectedSocketToken);
+      usedToken = token;
+      if (!currentSocket()) return;
+      late final StompClient client;
+      void failed() {
+        if (!currentSocket()) return;
+        _rejectedSocketToken = token;
+        _dropSocket();
+        _scheduleSocket(s);
+      }
+      client = StompClient(config: StompConfig.sockJS(
+        url: Env.notificationSocketUrl,
+        stompConnectHeaders: {'Authorization': 'Bearer $token'},
+        reconnectDelay: Duration.zero,
+        connectionTimeout: const Duration(seconds: 10),
+        onConnect: (_) {
+          if (!currentSocket() || !identical(_socket, client)) return;
+          _socketHandshake?.cancel();
+          _socketHealthy?.cancel();
+          _socketHealthy = Timer(const Duration(seconds: 30), () { if (currentSocket()) _socketFailures = 0; });
+          _rejectedSocketToken = null;
+          client.subscribe(destination: '/user/queue/notifications', callback: (frame) {
+            if (!currentSocket() || !identical(_socket, client) || frame.body == null) return;
+            try {
+              final body = jsonDecode(frame.body!);
+              if (body is! Map) return;
+              if (body['type'] == 'FORCE_LOGOUT') {
+                // Current backend closes revoked sockets rather than broadcasting.
+                // Only an explicitly targeted control frame is ever accepted.
+                if (body['sessionId'] == s.sessionId) unawaited(_forceLogout(s));
+                return;
+              }
+              if (body['userId'] != null && body['userId'].toString() != s.userId) return;
+              if (body['id'] == null || body['type'] is! String) return;
+              // REST is the sole source of truth; no unread increments from frames.
+              _reconcile(s);
+              if (currentSocket()) _ref.invalidate(assignedStepsFutureProvider(_ref.read(accountEpochProvider)));
+            } catch (_) { /* invalid frame */ }
+          });
+          _reconcile(s);
+        },
+        onDisconnect: (_) => failed(),
+        onStompError: (_) => failed(),
+        onWebSocketError: (_) => failed(),
+        onWebSocketDone: failed,
+      ));
+      _socket = client;
+      _socketHandshake = Timer(const Duration(seconds: 15), failed);
+      client.activate();
+      final until = JwtDecoder.getExpirationDate(token).difference(DateTime.now()) - const Duration(seconds: 15);
+      _socketExpiry = Timer(until.inSeconds < 1 ? const Duration(seconds: 1) : until, failed);
+    } on InvalidSession {
+      if (currentSocket()) unawaited(_forceLogout(s));
+    } catch (_) {
+      if (currentSocket()) {
+        _rejectedSocketToken = usedToken ?? _rejectedSocketToken;
+        _dropSocket();
+        _scheduleSocket(s);
+      }
+    } finally { if (instance == _socketInstance) _connecting = false; }
+  }
+  Future<void> _forceLogout(SessionSnapshot s) async {
+    if (_current(s)) await _ref.read(authNotifierProvider.notifier).logoutIfCurrent(s);
+  }
+  void _dropSocket() {
+    ++_socketInstance;
+    _connecting = false;
+    _socketExpiry?.cancel();
+    _socketHandshake?.cancel();
+    _socketHealthy?.cancel();
+    final old = _socket;
+    _socket = null;
+    try { old?.deactivate(); } catch (_) {}
+  }
+  void _scheduleSocket(SessionSnapshot s) {
+    if (!_current(s)) return;
+    final delay = min(60, 2 * (1 << min(_socketFailures++, 5))) + Random().nextInt(3);
+    _socketRetry?.cancel();
+    _socketRetry = Timer(Duration(seconds: delay), () => unawaited(_connect(s)));
+  }
+  void onResume() {
+    final s = _session;
+    if (s == null || !_current(s)) return;
+    _reconcile(s);
+    if (_socket == null && !_connecting && !(_socketRetry?.isActive ?? false)) unawaited(_connect(s));
+    _requestRegistration(s);
+  }
+
+  /// Synchronous privacy barrier; safe even while a plugin or HTTP call awaits.
+  void suspend() {
+    _session = null;
+    _binding = null;
+    ++_requested;
+    _handled = _requested;
+    _pending = null;
+    _displayed.clear(); _openedEvents.clear(); _processing.clear();
+    _registrationRetry?.cancel(); _freshness?.cancel(); _socketRetry?.cancel(); _reconcileTimer?.cancel();
+    _dropSocket();
+  }
+  Future<bool> deactivate() {
+    // A stale caller cannot suspend an already authenticated replacement.
+    if (_guard.active) return Future.value(false);
+    suspend();
+    final previous = _cleanup;
+    if (previous != null) return previous;
+    final task = _native(() async {
+      var ok = true;
+      // Called only during serialized signed-out transitions, never after B starts.
+      if (_guard.active) return false;
+      if (_mobile) {
+        try {
+          // Cancel even before normal listener setup (startup recovery).
+          if (!_localReady) {
+            await _local.initialize(settings: const InitializationSettings(
+              android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+              iOS: DarwinInitializationSettings(requestAlertPermission: false, requestBadgePermission: false, requestSoundPermission: false),
+            ));
+          }
+          await _local.cancelAll();
+        } catch (_) { ok = false; }
+      }
+      if (_fcm) {
+        try { await FirebaseMessaging.instance.setAutoInitEnabled(false); } catch (_) { ok = false; }
+        try { await FirebaseMessaging.instance.deleteToken(); } catch (_) { ok = false; }
+      } else if (_mobile) { ok = false; }
+      return ok;
+    });
+    _cleanup = task;
+    return task.whenComplete(() { if (identical(_cleanup, task)) _cleanup = null; });
+  }
   void dispose() {
-    _active = false;
-    _generation++;
-    _stomp?.deactivate();
-    _foregroundSubscription?.cancel();
-    _openedSubscription?.cancel();
-    _tokenSubscription?.cancel();
+    suspend();
+    _disposed = true;
+    _foreground?.cancel(); _opened?.cancel(); _tokens?.cancel();
   }
 }

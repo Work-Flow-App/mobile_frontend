@@ -1,3 +1,4 @@
+import 'package:mobile_frontend/services/auth/session_guard.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_frontend/models/job/job_model.dart';
@@ -31,7 +32,7 @@ class TaskStatsScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final stepsAsync = ref.watch(assignedStepsFutureProvider);
+    final stepsAsync = ref.watch(assignedStepsFutureProvider(ref.read(accountEpochProvider)));
 
     return Scaffold(
       backgroundColor: Theme.of(

@@ -236,6 +236,7 @@ class _MultiAttachmentUploadSheetState
     bool allSuccess = true;
 
     for (int i = 0; i < _drafts.length; i++) {
+      if (!mounted) return;
       if (_drafts[i].status == UploadStatus.success) continue;
 
       setState(() => _drafts[i].status = UploadStatus.uploading);
@@ -246,8 +247,10 @@ class _MultiAttachmentUploadSheetState
           _drafts[i].type,
           _drafts[i].descController.text.trim(),
         );
+        if (!mounted) return;
         setState(() => _drafts[i].status = UploadStatus.success);
       } catch (e) {
+        if (!mounted) return;
         setState(() {
           _drafts[i].status = UploadStatus.error;
           _drafts[i].errorMessage = e.toString();
